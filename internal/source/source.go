@@ -441,38 +441,95 @@ func decodeGitiles(r io.Reader, v any) error {
 }
 
 func (r *resolver) resolveGitHub(ctx context.Context, s spec.Spec, opts ResolveOpts) (Resolved, error) {
-	repo := "https://github.com/" + s.Repo + ".git"
-	ref, sha, err := r.resolveHostRef(ctx, repo, s.Ref)
+	asked := s.Repo
+	s, ref, sha, err := r.resolveRepo(ctx, s, opts, func(repo string) string {
+		return "https://github.com/" + repo + ".git"
+	})
 	if err != nil {
 		return Resolved{}, err
 	}
 	out := Resolved{
-		Name: s.Name, Spec: s, Ref: ref, SHA: sha,
+		Name: s.Name, Spec: s, Ref: ref, SHA: sha, Hint: prefixHint(asked, s),
 		Source:  "https://github.com/" + s.Repo,
 		Archive: "https://codeload.github.com/" + s.Repo + "/tar.gz/" + sha,
 	}
 	if opts.Git {
-		out.Clone, out.Archive = repo, ""
+		out.Clone, out.Archive = "https://github.com/"+s.Repo+".git", ""
 	}
 	return out, nil
 }
 
 func (r *resolver) resolveGitLab(ctx context.Context, s spec.Spec, opts ResolveOpts) (Resolved, error) {
-	repo := "https://gitlab.com/" + s.Repo + ".git"
-	ref, sha, err := r.resolveHostRef(ctx, repo, s.Ref)
+	asked := s.Repo
+	s, ref, sha, err := r.resolveRepo(ctx, s, opts, func(repo string) string {
+		return "https://gitlab.com/" + repo + ".git"
+	})
 	if err != nil {
 		return Resolved{}, err
 	}
 	_, short, _ := strings.CutLast(s.Repo, "/")
 	out := Resolved{
-		Name: s.Name, Spec: s, Ref: ref, SHA: sha,
+		Name: s.Name, Spec: s, Ref: ref, SHA: sha, Hint: prefixHint(asked, s),
 		Source:  "https://gitlab.com/" + s.Repo,
 		Archive: "https://gitlab.com/" + s.Repo + "/-/archive/" + sha + "/" + short + "-" + sha + ".tar.gz",
 	}
 	if opts.Git {
-		out.Clone, out.Archive = repo, ""
+		out.Clone, out.Archive = "https://gitlab.com/"+s.Repo+".git", ""
 	}
 	return out, nil
+}
+
+var (
+	extPrefixes  = []string{"mediawiki-extensions-", "mediawiki-extension-", "mediawiki-skins-"}
+	skinPrefixes = []string{"mediawiki-skins-", "mediawiki-extensions-", "mediawiki-extension-"}
+)
+
+func (r *resolver) resolveRepo(ctx context.Context, s spec.Spec, opts ResolveOpts, remote func(string) string) (spec.Spec, string, string, error) {
+	ref, sha, err := r.resolveHostRef(ctx, remote(s.Repo), s.Ref)
+	if err == nil || !errors.Is(err, gitproto.ErrNotFound) || mwPrefixed(s.Repo) {
+		return s, ref, sha, err
+	}
+	owner, name, ok := strings.CutLast(s.Repo, "/")
+	if !ok {
+		return s, "", "", err
+	}
+	miss := err
+	prefs := extPrefixes
+	if opts.Skin || s.Skin {
+		prefs = skinPrefixes
+	}
+	for _, p := range prefs {
+		repo := owner + "/" + p + name
+		ref, sha, err = r.resolveHostRef(ctx, remote(repo), s.Ref)
+		if err == nil {
+			s.Repo = repo
+			return s, ref, sha, nil
+		}
+		if !errors.Is(err, gitproto.ErrNotFound) {
+			return s, "", "", err
+		}
+	}
+	return s, "", "", miss
+}
+
+func prefixHint(asked string, s spec.Spec) string {
+	if s.Repo == asked {
+		return ""
+	}
+	return s.Name + ": " + s.String()
+}
+
+func mwPrefixed(repo string) bool {
+	_, name, ok := strings.CutLast(repo, "/")
+	if !ok {
+		name = repo
+	}
+	for _, p := range extPrefixes {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *resolver) resolveGit(ctx context.Context, s spec.Spec) (Resolved, error) {

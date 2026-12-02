@@ -12,7 +12,10 @@ import (
 	"strings"
 )
 
-var ErrAuth = errors.New("authentication required")
+var (
+	ErrAuth     = errors.New("authentication required")
+	ErrNotFound = errors.New("repository not found")
+)
 
 func LsRefs(ctx context.Context, c *http.Client, repo string, prefixes ...string) (map[string]string, error) {
 	var body bytes.Buffer
@@ -40,6 +43,9 @@ func LsRefs(ctx context.Context, c *http.Client, repo string, prefixes ...string
 	if res.StatusCode != http.StatusOK {
 		if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
 			return nil, fmt.Errorf("%s: %w (ls-refs HTTP %d)", repo, ErrAuth, res.StatusCode)
+		}
+		if res.StatusCode == http.StatusNotFound {
+			return nil, fmt.Errorf("%s: %w (ls-refs HTTP %d)", repo, ErrNotFound, res.StatusCode)
 		}
 		return nil, fmt.Errorf("%s: ls-refs HTTP %d", repo, res.StatusCode)
 	}

@@ -864,6 +864,7 @@ func (pl *Plan) prepareItem(ctx context.Context, it *workItem, resolver source.R
 	if err != nil {
 		return err
 	}
+	it.spec.Repo = res.Spec.Repo
 	it.res = res
 	if res.Type == "" {
 		res.Type = "extensions"
