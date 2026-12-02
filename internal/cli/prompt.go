@@ -62,9 +62,17 @@ func abort(err error) error {
 }
 
 func asker(cli *CLI, rep *ui.Reporter) func(string) bool {
+	return confirmer(cli, rep, true)
+}
+
+func skipAsker(cli *CLI, rep *ui.Reporter) func(string) bool {
+	return confirmer(cli, rep, false)
+}
+
+func confirmer(cli *CLI, rep *ui.Reporter, yesMeansYes bool) func(string) bool {
 	return func(title string) bool {
 		if cli.Yes {
-			return true
+			return yesMeansYes
 		}
 		if !promptOK(cli) {
 			return false

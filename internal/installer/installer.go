@@ -58,6 +58,7 @@ type Options struct {
 	Full         bool
 	Update       bool
 	UpdateDB     bool
+	SkipExternal bool
 	L10n         bool // update translation-only tips too
 	Revert       bool
 	NoCache      bool
@@ -71,7 +72,8 @@ type Options struct {
 	// revert's cleanup must not rotate its own undo point
 	SkipSave bool
 	// yes/no for update.php as nil means never ask
-	Ask func(title string) bool
+	Ask     func(title string) bool
+	AskSkip func(title string) bool
 }
 
 type Plan struct {
@@ -1670,8 +1672,20 @@ func (pl *Plan) schemaPrompt(ctx context.Context, reporter *ui.Reporter, keys []
 	phpBin, phpOK := pl.p.Manifest.PHP.Value("php")
 	p := mw.PHP{Bin: phpBin, Root: pl.p.Root}
 	if phpOK && p.Available() {
-		if pl.opts.UpdateDB || (pl.opts.Ask != nil && pl.opts.Ask(fmt.Sprintf("Run update.php now? (%s may have changed the schema)", strings.Join(need, ", ")))) {
-			if err := p.UpdateDB(ctx, nil); err != nil {
+		if pl.opts.UpdateDB || pl.opts.SkipExternal || (pl.opts.Ask != nil && pl.opts.Ask(fmt.Sprintf("Run update.php now? (%s may have changed the schema)", strings.Join(need, ", ")))) {
+			skip := pl.opts.SkipExternal
+			if !skip {
+				if ok, msg, err := p.ComposerLockUpToDate(ctx); err == nil && !ok {
+					line, _, _ := strings.Cut(strings.TrimSpace(msg), "\n")
+					reporter.Warn("composer.lock not up to date: %s", line)
+					if pl.opts.AskSkip == nil || !pl.opts.AskSkip("Run update.php with --skip-external-dependencies?") {
+						reporter.Warn("update.php skipped; run: composer update --no-dev (or pass --skip-external-dependencies)")
+						return
+					}
+					skip = true
+				}
+			}
+			if err := p.UpdateDB(ctx, nil, skip); err != nil {
 				reporter.Warn("update.php: %v", err)
 			}
 			return

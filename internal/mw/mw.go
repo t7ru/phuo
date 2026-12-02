@@ -172,8 +172,12 @@ func (p PHP) ComposerLockUpToDate(ctx context.Context) (bool, string, error) {
 	return false, "", phpErr(err, stderr)
 }
 
-func (p PHP) UpdateDB(ctx context.Context, out io.Writer) error {
-	_, stderr, err := p.run(ctx, out, nil, "maintenance/run.php", "update", "--quick")
+func (p PHP) UpdateDB(ctx context.Context, out io.Writer, skipExternal bool) error {
+	args := []string{"maintenance/run.php", "update", "--quick"}
+	if skipExternal {
+		args = append(args, "--skip-external-dependencies")
+	}
+	_, stderr, err := p.run(ctx, out, nil, args...)
 	if err != nil {
 		return phpErr(err, stderr)
 	}

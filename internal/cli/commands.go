@@ -35,6 +35,7 @@ type AddCmd struct {
 	NoLoad       bool     `name:"no-load" help:"Skip LocalSettings.php edits."`
 	Disabled     bool     `name:"disabled" help:"Install without loading (see phuo enable)."`
 	UpdateDB     bool     `name:"update-db" help:"Run update.php after install."`
+	SkipExternal bool     `name:"skip-external-dependencies" help:"Run update.php, skipping the composer.lock check."`
 	Force        bool     `name:"force" short:"f" help:"Force despite requirement mismatches."`
 	DryRun       bool     `name:"dry-run" help:"Plan only; write nothing."`
 	NoSave       bool     `name:"no-save" help:"Install without updating phuo.json."`
@@ -69,9 +70,9 @@ func (c *AddCmd) Run(ctx context.Context, cli *CLI) error {
 	pl, err := installer.NewPlan(p, specs, nil, installer.Options{
 		Force: c.Force, DryRun: c.DryRun, NoComposer: c.NoComposer, NoLoad: c.NoLoad, Disabled: c.Disabled,
 		LockfileOnly: c.LockfileOnly, Exact: c.Exact, Git: c.Git, Full: c.Full,
-		UpdateDB: c.UpdateDB, NoCache: cli.NoCache, Offline: cli.Offline, Skin: c.Skin, NoSave: c.NoSave,
+		UpdateDB: c.UpdateDB, SkipExternal: c.SkipExternal, NoCache: cli.NoCache, Offline: cli.Offline, Skin: c.Skin, NoSave: c.NoSave,
 		Jobs: cli.Jobs,
-		Ask:  asker(cli, rep),
+		Ask:  asker(cli, rep), AskSkip: skipAsker(cli, rep),
 	})
 	if err != nil {
 		return err
@@ -154,7 +155,7 @@ func setLoad(ctx context.Context, cli *CLI, cmd string, names []string, on bool)
 	if names, err = expandNames(p, names); err != nil {
 		return err
 	}
-	pl, err := installer.NewPlan(p, nil, nil, installer.Options{Ask: asker(cli, rep)})
+	pl, err := installer.NewPlan(p, nil, nil, installer.Options{Ask: asker(cli, rep), AskSkip: skipAsker(cli, rep)})
 	if err != nil {
 		return err
 	}
@@ -189,6 +190,7 @@ type InstallCmd struct {
 	Force          bool `name:"force" short:"f" help:"Force reinstall."`
 	DryRun         bool `name:"dry-run" help:"Plan only; write nothing."`
 	UpdateDB       bool `name:"update-db" help:"Run update.php after install."`
+	SkipExternal   bool `name:"skip-external-dependencies" help:"Run update.php, skipping the composer.lock check."`
 }
 
 func (c *InstallCmd) Run(ctx context.Context, cli *CLI) error {
@@ -202,8 +204,8 @@ func (c *InstallCmd) Run(ctx context.Context, cli *CLI) error {
 	}
 	pl, err := installer.NewPlan(p, specs, nil, installer.Options{
 		Force: c.Force, DryRun: c.DryRun, LockfileOnly: c.LockfileOnly, Frozen: c.FrozenLockfile,
-		UpdateDB: c.UpdateDB, NoCache: cli.NoCache, Offline: cli.Offline, Jobs: cli.Jobs,
-		Ask: asker(cli, rep),
+		UpdateDB: c.UpdateDB, SkipExternal: c.SkipExternal, NoCache: cli.NoCache, Offline: cli.Offline, Jobs: cli.Jobs,
+		Ask: asker(cli, rep), AskSkip: skipAsker(cli, rep),
 	})
 	if err != nil {
 		return err
@@ -232,12 +234,13 @@ func loadProject(ctx context.Context, cli *CLI) (*project.Project, *ui.Reporter,
 }
 
 type UpdateCmd struct {
-	Names       []string `arg:"" optional:"" name:"name" predictor:"installed" help:"Names or patterns to update."`
-	Interactive bool     `name:"interactive" short:"i" help:"Interactive multi-select."`
-	DryRun      bool     `name:"dry-run" help:"Plan only; write nothing."`
-	Latest      bool     `name:"latest" help:"Move REL pins up to the derived rel."`
-	L10n        bool     `name:"l10n" help:"Include packages whose only new commits are translations."`
-	UpdateDB    bool     `name:"update-db" help:"Run update.php after update."`
+	Names        []string `arg:"" optional:"" name:"name" predictor:"installed" help:"Names or patterns to update."`
+	Interactive  bool     `name:"interactive" short:"i" help:"Interactive multi-select."`
+	DryRun       bool     `name:"dry-run" help:"Plan only; write nothing."`
+	Latest       bool     `name:"latest" help:"Move REL pins up to the derived rel."`
+	L10n         bool     `name:"l10n" help:"Include packages whose only new commits are translations."`
+	UpdateDB     bool     `name:"update-db" help:"Run update.php after update."`
+	SkipExternal bool     `name:"skip-external-dependencies" help:"Run update.php, skipping the composer.lock check."`
 }
 
 func (c *UpdateCmd) Run(ctx context.Context, cli *CLI) error {
@@ -283,9 +286,9 @@ func (c *UpdateCmd) Run(ctx context.Context, cli *CLI) error {
 		}
 	}
 	pl, err := installer.NewPlan(p, specs, nil, installer.Options{
-		DryRun: c.DryRun, Update: true, L10n: c.L10n, UpdateDB: c.UpdateDB,
+		DryRun: c.DryRun, Update: true, L10n: c.L10n, UpdateDB: c.UpdateDB, SkipExternal: c.SkipExternal,
 		NoCache: cli.NoCache, Offline: cli.Offline, Registry: reg, Jobs: cli.Jobs,
-		Ask: asker(cli, rep),
+		Ask: asker(cli, rep), AskSkip: skipAsker(cli, rep),
 	})
 	if err != nil {
 		return err
