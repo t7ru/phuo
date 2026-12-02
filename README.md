@@ -79,6 +79,7 @@ Don't like the changes? Use `phuo revert` and it rolls the last change back!
 | `why`                        | Why a package is installed                             |
 | `licenses`                   | Group by license                                       |
 | `doctor`                     | Health checks                                          |
+| `run`                        | Passthrough to `maintenance/run.php`                   |
 | `prune`                      | Delete directories not in the lock                     |
 | `fetch`                      | Download locked archives into the cache                |
 | `cache`                      | Show the cache, or `cache rm` to delete it             |

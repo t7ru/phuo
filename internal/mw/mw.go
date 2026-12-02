@@ -184,6 +184,15 @@ func (p PHP) UpdateDB(ctx context.Context, out io.Writer, skipExternal bool) err
 	return nil
 }
 
+func (p PHP) Exec(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, args ...string) error {
+	cmd := exec.CommandContext(ctx, p.bin(), args...)
+	cmd.Dir = p.Root
+	cmd.Stdin = stdin
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	return cmd.Run()
+}
+
 func Remote(ctx context.Context, c *http.Client, api string) (version string, exts, skins []Loaded, err error) {
 	u, err := url.Parse(api)
 	if err != nil {
@@ -226,18 +235,13 @@ func Remote(ctx context.Context, c *http.Client, api string) (version string, ex
 }
 
 func (p PHP) run(ctx context.Context, combined io.Writer, stdin io.Reader, args ...string) (stdout, stderr []byte, err error) {
-	cmd := exec.CommandContext(ctx, p.bin(), args...)
-	cmd.Dir = p.Root
-	cmd.Stdin = stdin
 	var outBuf, errBuf bytes.Buffer
+	var stdoutW, stderrW io.Writer = &outBuf, &errBuf
 	if combined != nil {
-		cmd.Stdout = io.MultiWriter(combined, &outBuf)
-		cmd.Stderr = io.MultiWriter(combined, &errBuf)
-	} else {
-		cmd.Stdout = &outBuf
-		cmd.Stderr = &errBuf
+		stdoutW = io.MultiWriter(combined, &outBuf)
+		stderrW = io.MultiWriter(combined, &errBuf)
 	}
-	err = cmd.Run()
+	err = p.Exec(ctx, stdin, stdoutW, stderrW, args...)
 	return outBuf.Bytes(), errBuf.Bytes(), err
 }
 

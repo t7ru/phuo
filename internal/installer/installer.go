@@ -1669,7 +1669,7 @@ func (pl *Plan) schemaPrompt(ctx context.Context, reporter *ui.Reporter, keys []
 		reporter.Warn("%s: database schema not reverted", strings.Join(need, ", "))
 		return
 	}
-	hint := fmt.Sprintf("%s may change the database schema; run: php maintenance/run.php update --quick (or pass --update-db)", strings.Join(need, ", "))
+	hint := fmt.Sprintf("%s may change the database schema; run: phuo run update --quick (or pass --update-db)", strings.Join(need, ", "))
 	phpBin, phpOK := pl.p.Manifest.PHP.Value("php")
 	p := mw.PHP{Bin: phpBin, Root: pl.p.Root}
 	if phpOK && p.Available() {

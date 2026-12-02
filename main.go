@@ -48,7 +48,9 @@ func run() int {
 			return 130
 		}
 		if ee, ok := errors.AsType[*cli.ExitError](err); ok {
-			fmt.Fprintln(os.Stderr, ee.Error())
+			if ee.Msg != "" {
+				fmt.Fprintln(os.Stderr, ee.Error())
+			}
 			return ee.Code
 		}
 		fmt.Fprintln(os.Stderr, err)

@@ -52,6 +52,7 @@ type CLI struct {
 	Why         WhyCmd         `cmd:"" help:"Explain why a package is installed."`
 	Changelog   ChangelogCmd   `cmd:"" aliases:"log" help:"Show commits between refs."`
 	Doctor      DoctorCmd      `cmd:"" help:"Run health checks on the install."`
+	Run         RunCmd         `cmd:"" passthrough:"" help:"Passthrough to maintenance/run.php."`
 	Cache       CacheCmd       `cmd:"" help:"Show or clear the global cache."`
 	Upgrade     UpgradeCmd     `cmd:"" help:"Update this phuo binary."`
 	Completions CompletionsCmd `cmd:"" help:"Print shell completion scripts."`
