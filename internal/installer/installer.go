@@ -1680,7 +1680,7 @@ func (pl *Plan) schemaPrompt(ctx context.Context, reporter *ui.Reporter, keys []
 					line, _, _ := strings.Cut(strings.TrimSpace(msg), "\n")
 					reporter.Warn("composer.lock not up to date: %s", line)
 					if pl.opts.AskSkip == nil || !pl.opts.AskSkip("Run update.php with --skip-external-dependencies?") {
-						reporter.Warn("update.php skipped; run: composer update --no-dev (or pass --skip-external-dependencies)")
+						reporter.Warn("update.php skipped; run: composer update --no-dev (or pass --no-ext)")
 						return
 					}
 					skip = true

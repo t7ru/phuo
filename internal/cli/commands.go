@@ -35,7 +35,7 @@ type AddCmd struct {
 	NoLoad       bool     `name:"no-load" help:"Skip LocalSettings.php edits."`
 	Disabled     bool     `name:"disabled" help:"Install without loading (see phuo enable)."`
 	UpdateDB     bool     `name:"update-db" help:"Run update.php after install."`
-	SkipExternal bool     `name:"skip-external-dependencies" help:"Run update.php, skipping the composer.lock check."`
+	SkipExternal bool     `name:"no-ext" help:"Run update.php, skipping the composer.lock check."`
 	Force        bool     `name:"force" short:"f" help:"Force despite requirement mismatches."`
 	DryRun       bool     `name:"dry-run" help:"Plan only; write nothing."`
 	NoSave       bool     `name:"no-save" help:"Install without updating phuo.json."`
@@ -190,7 +190,7 @@ type InstallCmd struct {
 	Force          bool `name:"force" short:"f" help:"Force reinstall."`
 	DryRun         bool `name:"dry-run" help:"Plan only; write nothing."`
 	UpdateDB       bool `name:"update-db" help:"Run update.php after install."`
-	SkipExternal   bool `name:"skip-external-dependencies" help:"Run update.php, skipping the composer.lock check."`
+	SkipExternal   bool `name:"no-ext" help:"Run update.php, skipping the composer.lock check."`
 }
 
 func (c *InstallCmd) Run(ctx context.Context, cli *CLI) error {
@@ -240,7 +240,7 @@ type UpdateCmd struct {
 	Latest       bool     `name:"latest" help:"Move REL pins up to the derived rel."`
 	L10n         bool     `name:"l10n" help:"Include packages whose only new commits are translations."`
 	UpdateDB     bool     `name:"update-db" help:"Run update.php after update."`
-	SkipExternal bool     `name:"skip-external-dependencies" help:"Run update.php, skipping the composer.lock check."`
+	SkipExternal bool     `name:"no-ext" help:"Run update.php, skipping the composer.lock check."`
 }
 
 func (c *UpdateCmd) Run(ctx context.Context, cli *CLI) error {
