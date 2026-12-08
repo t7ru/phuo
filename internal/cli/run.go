@@ -14,9 +14,18 @@ type RunCmd struct {
 }
 
 func (c *RunCmd) Run(ctx context.Context, cli *CLI) error {
-	p, _, err := loadProject(ctx, cli)
+	p, rep, err := loadProject(ctx, cli)
 	if err != nil {
 		return err
+	}
+	if os.Geteuid() == 0 {
+		if promptOK(cli) {
+			if !asker(cli, rep)("Run the maintenance script as root? Files it writes will be owned by root!") {
+				return userErr("aborted!")
+			}
+		} else {
+			rep.Warn("phuo is running maintenance as root!")
+		}
 	}
 	bin, ok := p.Manifest.PHP.Value("php")
 	if !ok {
