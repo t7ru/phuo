@@ -76,6 +76,15 @@ type Plan struct {
 	InstallIn        []string
 }
 
+func RootStale(root string) bool {
+	local, err := os.Stat(filepath.Join(root, "composer.local.json"))
+	if err != nil {
+		return false
+	}
+	inst, err := os.Stat(filepath.Join(root, "vendor", "composer", "installed.json"))
+	return err != nil || !inst.ModTime().After(local.ModTime())
+}
+
 func Apply(ctx context.Context, root, bin string, p Plan, out io.Writer) error {
 	if bin == "" {
 		bin = "composer"
@@ -94,7 +103,7 @@ func Apply(ctx context.Context, root, bin string, p Plan, out io.Writer) error {
 		orig := slices.Clone(include)
 		include = applyIncludes(include, p.Include, p.Exclude)
 		changed := !slices.Equal(orig, include)
-		needUpdate = changed || globTouched(orig, p.Include, p.Exclude)
+		needUpdate = changed || globTouched(orig, p.Include, p.Exclude) || RootStale(root)
 		if changed {
 			setInclude(doc, include)
 			if err := writeJSON(path, doc); err != nil {

@@ -1349,11 +1349,12 @@ func (pl *Plan) checkNames(done []*workItem) error {
 
 func (pl *Plan) composerPlan(done []*workItem) composer.Plan {
 	var p composer.Plan
+	stale := composer.RootStale(pl.p.Root)
 	for _, it := range done {
 		lp := pl.p.Lock.Packages[it.key]
 		switch composer.Mode(lp.Composer) {
 		case composer.ModeMerged:
-			if !it.keep {
+			if !it.keep || stale {
 				p.Include = append(p.Include, it.key+"/composer.json")
 			}
 		case composer.ModeVendored:
