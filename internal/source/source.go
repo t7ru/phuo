@@ -1,7 +1,6 @@
 package source
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -11,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -23,6 +21,7 @@ import (
 
 	"github.com/t7ru/phuo/internal/fetch"
 	"github.com/t7ru/phuo/internal/gitproto"
+	"github.com/t7ru/phuo/internal/gitwrap"
 	"github.com/t7ru/phuo/internal/registry"
 	"github.com/t7ru/phuo/internal/spec"
 )
@@ -615,34 +614,11 @@ func IsFullSHA(s string) bool {
 }
 
 func gitLSRemote(ctx context.Context, url, ref string) (sha, resolved string, err error) {
-	if _, err := exec.LookPath("git"); err != nil {
-		return "", "", fmt.Errorf("git not found in PATH (required for ssh/git remotes)")
-	}
-	arg := ref
-	if arg == "" {
-		arg = "HEAD"
-	}
-	cmd := exec.CommandContext(ctx, "git", "ls-remote", url, arg)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	sha, resolved, err = gitwrap.LsRemote(ctx, url, ref)
 	if err != nil {
-		return "", "", fmt.Errorf("git ls-remote %s: %w\n%s", url, err, stderr.Bytes())
+		return "", "", fmt.Errorf("git ls-remote %s: %w", url, err)
 	}
-	line, _, _ := strings.Cut(string(out), "\n")
-	sha, name, ok := strings.Cut(line, "\t")
-	if !ok || sha == "" {
-		return "", "", fmt.Errorf("git ls-remote %s: ref %q not found", url, arg)
-	}
-	resolved = ref
-	if resolved == "" {
-		if rest, ok := strings.CutPrefix(strings.TrimSpace(name), "refs/heads/"); ok {
-			resolved = rest
-		} else {
-			resolved = "HEAD"
-		}
-	}
-	return strings.TrimSpace(sha), resolved, nil
+	return sha, resolved, nil
 }
 
 func (r *resolver) Log(ctx context.Context, res Resolved, from, to string) ([]Commit, error) {
@@ -873,52 +849,16 @@ func (r *resolver) githubCompare(ctx context.Context, repo, from, to string) ([]
 }
 
 func gitLog(ctx context.Context, res Resolved, from, to string) ([]Commit, error) {
-	if _, err := exec.LookPath("git"); err != nil {
-		return nil, fmt.Errorf("git not found in PATH")
-	}
-	dir := res.Local
-	args := []string{"log", "--format=%H%x09%an%x09%ae%x09%aI%x09%s", from + ".." + to}
-	var cmd *exec.Cmd
-	if dir != "" {
-		cmd = exec.CommandContext(ctx, "git", args...)
-		cmd.Dir = dir
-	} else if res.Clone != "" {
-		tmp, err := os.MkdirTemp("", "phuo-log-*")
-		if err != nil {
-			return nil, err
-		}
-		defer os.RemoveAll(tmp)
-		clone := exec.CommandContext(ctx, "git", "clone", "--bare", "--quiet", res.Clone, tmp)
-		clone.Env = append(os.Environ(), fetch.GitEnv(res.Clone)...)
-		if out, err := clone.CombinedOutput(); err != nil {
-			return nil, fmt.Errorf("git clone: %w\n%s", err, out)
-		}
-		cmd = exec.CommandContext(ctx, "git", append([]string{"-C", tmp}, args...)...)
-	} else {
+	if res.Local == "" && res.Clone == "" {
 		return nil, fmt.Errorf("%s: git changelog requires a local checkout", res.Name)
 	}
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	got, err := gitwrap.Log(ctx, res.Local, res.Clone, from, to)
 	if err != nil {
-		return nil, fmt.Errorf("git log: %w\n%s", err, stderr.Bytes())
+		return nil, fmt.Errorf("git log %s: %w", res.Name, err)
 	}
-	var commits []Commit
-	for line := range strings.SplitSeq(strings.TrimSuffix(string(out), "\n"), "\n") {
-		if line == "" {
-			continue
-		}
-		parts := strings.SplitN(line, "\t", 5)
-		if len(parts) < 5 {
-			continue
-		}
-		t, err := time.Parse(time.RFC3339, parts[3])
-		if err != nil {
-			return nil, err
-		}
-		commits = append(commits, Commit{
-			SHA: parts[0], Author: parts[1], Email: parts[2], Date: t, Subject: parts[4],
-		})
+	commits := make([]Commit, len(got))
+	for i, c := range got {
+		commits[i] = Commit{SHA: c.SHA, Author: c.Author, Email: c.Email, Date: c.Date, Subject: c.Subject}
 	}
 	return commits, nil
 }

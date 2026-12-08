@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,6 +18,7 @@ import (
 	"github.com/t7ru/phuo/internal/archive"
 	"github.com/t7ru/phuo/internal/composer"
 	"github.com/t7ru/phuo/internal/fetch"
+	"github.com/t7ru/phuo/internal/gitwrap"
 	"github.com/t7ru/phuo/internal/localsettings"
 	"github.com/t7ru/phuo/internal/manifest"
 	"github.com/t7ru/phuo/internal/mw"
@@ -83,6 +83,7 @@ type Plan struct {
 	remove   []string
 	opts     Options
 	archives archiveMaterializer
+	fullMu   sync.Mutex
 }
 
 type Summary struct {
@@ -916,7 +917,7 @@ func (pl *Plan) prepareItem(ctx context.Context, it *workItem, resolver source.R
 	if res.Clone != "" && res.Archive == "" {
 		parent := pl.parentDir(res.Type)
 		it.tmpDir = filepath.Join(parent, ".phuo-tmp", res.Name)
-		if err := gitClone(ctx, res, it.tmpDir, pl.opts.Full); err != nil {
+		if err := pl.gitClone(ctx, res, it.tmpDir, pl.opts.Full); err != nil {
 			return err
 		}
 		it.pkgRoot = it.tmpDir
@@ -968,7 +969,7 @@ func (pl *Plan) fetchFromLock(ctx context.Context, it *workItem, lp project.Pack
 		it.res.Source, it.res.Clone = lockClone(lp)
 		it.res.Ref = lp.SHA
 		it.tmpDir = filepath.Join(pl.parentDir(typ), ".phuo-tmp", name)
-		if err := gitClone(ctx, it.res, it.tmpDir, pl.opts.Full); err != nil {
+		if err := pl.gitClone(ctx, it.res, it.tmpDir, pl.opts.Full); err != nil {
 			return err
 		}
 		it.res.Ref = lp.Ref
@@ -980,72 +981,20 @@ func (pl *Plan) fetchFromLock(ctx context.Context, it *workItem, lp project.Pack
 	return pl.fetchArchive(ctx, it, cacheDir, lp.Integrity)
 }
 
-func gitClone(ctx context.Context, res source.Resolved, dest string, full bool) error {
+func (pl *Plan) gitClone(ctx context.Context, res source.Resolved, dest string, full bool) error {
 	if fetch.IsOffline(ctx) {
 		return fmt.Errorf("offline: cannot clone %s", res.Name)
 	}
-	if _, err := exec.LookPath("git"); err != nil {
-		return fmt.Errorf("git is required to clone %s", res.Name)
+	if full {
+		pl.fullMu.Lock()
+		defer pl.fullMu.Unlock()
 	}
-	if err := os.RemoveAll(dest); err != nil {
-		return err
-	}
-	env := append(os.Environ(), fetch.GitEnv(res.Clone)...)
-	git := func(dir string, args ...string) error {
-		cmd := exec.CommandContext(ctx, "git", args...)
-		cmd.Dir, cmd.Env = dir, env
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("git %s %s: %w\n%s", args[0], res.Name, err, out)
-		}
-		return nil
-	}
-	// `--branch` is names only
-	// an exact sha needs fetch + checkout
 	ref := res.Ref
 	if res.Spec.SHA != "" && source.IsFullSHA(res.SHA) {
 		ref = res.SHA
 	}
-	if source.IsFullSHA(ref) {
-		if err := os.MkdirAll(dest, 0o755); err != nil {
-			return err
-		}
-		steps := [][]string{
-			{"init", "--quiet"},
-			{"remote", "add", "origin", res.Clone},
-		}
-		args := []string{"fetch", "--quiet"}
-		if !full {
-			args = append(args, "--depth", "1")
-		}
-		steps = append(steps, append(args, "origin", ref), []string{"checkout", "--quiet", ref})
-		for _, args := range steps {
-			if err := git(dest, args...); err != nil {
-				return err
-			}
-		}
-	} else {
-		args := []string{"clone"}
-		if !full {
-			args = append(args, "--depth", "1", "--single-branch")
-		}
-		if ref != "" && ref != "HEAD" {
-			args = append(args, "--branch", ref)
-		}
-		if err := git("", append(args, "--", res.Clone, dest)...); err != nil {
-			return err
-		}
-	}
-	if _, err := os.Lstat(filepath.Join(dest, ".gitmodules")); errors.Is(err, fs.ErrNotExist) {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	args := []string{"submodule", "update", "--init", "--recursive", "--checkout"}
-	if !full {
-		args = append(args, "--depth", "1")
-	}
-	if err := git(dest, args...); err != nil {
-		return err
+	if err := gitwrap.Clone(ctx, res.Clone, dest, ref, full); err != nil {
+		return fmt.Errorf("git clone %s: %w", res.Name, err)
 	}
 	return archive.CheckSubmodules(dest)
 }
@@ -1284,7 +1233,7 @@ func (pl *Plan) applyPkgPatch(ctx context.Context, it *workItem, reporter *ui.Re
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(pl.p.Root, rel)
 	}
-	err := patch.Apply(ctx, path, it.pkgRoot, true)
+	err := patch.Apply(ctx, path, it.pkgRoot, false)
 	if err != nil {
 		if pl.opts.Force {
 			reporter.Warn("patch %s failed for %s@%s; installing unpatched", rel, it.res.Name, shortSHA(it.res.SHA))
