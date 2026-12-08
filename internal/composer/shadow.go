@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	json "encoding/json/v2"
@@ -41,8 +42,24 @@ func (s Shadow) Note() string {
 	return "load order decides which copy wins"
 }
 
+func coreVersions(root string) (map[string]string, error) {
+	return readInstalled(filepath.Join(root, "vendor", "composer", "installed.json"))
+}
+
+func CorePins(root string) ([]string, error) {
+	core, err := coreVersions(root)
+	if err != nil {
+		return nil, err
+	}
+	pins := make([]string, 0, len(core))
+	for _, name := range slices.Sorted(maps.Keys(core)) {
+		pins = append(pins, name+":"+compatConstraint(core[name]))
+	}
+	return pins, nil
+}
+
 func PinArgs(root, dir string) ([]string, error) {
-	core, err := readInstalled(filepath.Join(root, "vendor", "composer", "installed.json"))
+	core, err := coreVersions(root)
 	if err != nil {
 		return nil, err
 	}
@@ -101,6 +118,25 @@ func DetectShadows(root string, dirs map[string]string) ([]Shadow, error) {
 func differ(copies []ShadowCopy) bool {
 	compat := compatVersion(copies[0].Version)
 	return slices.ContainsFunc(copies[1:], func(c ShadowCopy) bool { return compatVersion(c.Version) != compat })
+}
+
+func compatConstraint(v string) string {
+	v = strings.TrimPrefix(v, "v")
+	major, rest, ok := strings.Cut(v, ".")
+	if !ok {
+		return v
+	}
+	if _, err := strconv.Atoi(major); err != nil {
+		return v
+	}
+	if major != "0" {
+		return major + ".*"
+	}
+	minor, _, _ := strings.Cut(rest, ".")
+	if _, err := strconv.Atoi(minor); err != nil {
+		return v
+	}
+	return "0." + minor + ".*"
 }
 
 func compatVersion(v string) string {

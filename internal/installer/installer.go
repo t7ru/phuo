@@ -1350,13 +1350,12 @@ func (pl *Plan) checkNames(done []*workItem) error {
 func (pl *Plan) composerPlan(done []*workItem) composer.Plan {
 	var p composer.Plan
 	for _, it := range done {
-		if it.keep {
-			continue
-		}
 		lp := pl.p.Lock.Packages[it.key]
 		switch composer.Mode(lp.Composer) {
 		case composer.ModeMerged:
-			p.Include = append(p.Include, it.key+"/composer.json")
+			if !it.keep {
+				p.Include = append(p.Include, it.key+"/composer.json")
+			}
 		case composer.ModeVendored:
 			if composer.NeedsInstall(pl.destPath(it.key), composer.ModeVendored) {
 				p.InstallIn = append(p.InstallIn, pl.destPath(it.key))

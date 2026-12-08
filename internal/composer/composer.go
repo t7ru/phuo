@@ -105,19 +105,35 @@ func Apply(ctx context.Context, root, bin string, p Plan, out io.Writer) error {
 	return runPlan(ctx, root, bin, p, out, needUpdate)
 }
 
+func updateArgs(pins []string) []string {
+	args := []string{"update", "--no-interaction", "--no-dev", "--minimal-changes"}
+	for _, pin := range pins {
+		args = append(args, "--with", pin)
+	}
+	return args
+}
+
 func runPlan(ctx context.Context, root, bin string, p Plan, out io.Writer, needUpdate bool) error {
 	if !needUpdate && len(p.InstallIn) == 0 {
 		return nil
 	}
 
-	var cmds []string
-	if needUpdate {
-		cmds = append(cmds, bin+" update --no-dev")
-	}
-	for range p.InstallIn {
-		cmds = append(cmds, bin+" install --no-dev")
-	}
 	if _, err := exec.LookPath(bin); err != nil {
+		var cmds []string
+		if needUpdate {
+			cmds = append(cmds, bin+" update --no-dev")
+		}
+		if len(p.InstallIn) > 0 {
+			pins, _ := CorePins(root)
+			args := updateArgs(pins)
+			for _, d := range p.InstallIn {
+				dir := d
+				if !filepath.IsAbs(dir) {
+					dir = filepath.Join(root, dir)
+				}
+				cmds = append(cmds, "cd \""+dir+"\" && \""+bin+"\" "+strings.Join(args, " "))
+			}
+		}
 		return fmt.Errorf("%s not found; run: %s", bin, strings.Join(cmds, "; "))
 	}
 
@@ -126,19 +142,32 @@ func runPlan(ctx context.Context, root, bin string, p Plan, out io.Writer, needU
 			return err
 		}
 	}
-	for _, d := range p.InstallIn {
-		dir := d
-		if !filepath.IsAbs(dir) {
-			dir = filepath.Join(root, dir)
-		}
-		if err := runComposer(ctx, bin, dir, []string{"install", "--no-dev"}, out); err != nil {
+	if len(p.InstallIn) > 0 {
+		pins, err := CorePins(root)
+		if err != nil {
 			return err
+		}
+		if len(pins) == 0 {
+			return fmt.Errorf("composer: no core packages in %s; run composer install at the wiki root first", filepath.Join(root, "vendor", "composer", "installed.json"))
+		}
+		args := updateArgs(pins)
+		for _, d := range p.InstallIn {
+			dir := d
+			if !filepath.IsAbs(dir) {
+				dir = filepath.Join(root, dir)
+			}
+			if err := runComposer(ctx, bin, dir, args, out); err != nil {
+				rel, rerr := filepath.Rel(root, dir)
+				if rerr != nil {
+					rel = dir
+				}
+				return fmt.Errorf("%s: composer update failed: %w; undo this run with: phuo revert", filepath.ToSlash(rel), err)
+			}
 		}
 	}
 	return nil
 }
 
-// a single package often cannot move while another lock entry want an old major
 func Align(ctx context.Context, bin, root string, dirs []string, out io.Writer) ([]string, error) {
 	if bin == "" {
 		bin = "composer"
@@ -163,7 +192,7 @@ func Align(ctx context.Context, bin, root string, dirs []string, out io.Writer) 
 	if _, err := exec.LookPath(bin); err != nil {
 		cmds := make([]string, len(jobs))
 		for i, j := range jobs {
-			cmds[i] = "cd \"" + j.dir + "\" && \"" + bin + "\" require --no-interaction --no-update " + strings.Join(j.pins, " ") + " && \"" + bin + "\" update --no-interaction --no-dev"
+			cmds[i] = "cd \"" + j.dir + "\" && \"" + bin + "\" " + strings.Join(updateArgs(j.pins), " ")
 		}
 		return nil, fmt.Errorf("%s not found; run: %s", bin, strings.Join(cmds, "; "))
 	}
@@ -180,20 +209,7 @@ func Align(ctx context.Context, bin, root string, dirs []string, out io.Writer) 
 		if out != nil {
 			w = io.MultiWriter(out, &buf)
 		}
-		args := append([]string{"require", "--no-interaction", "--update-no-dev", "-W"}, j.pins...)
-		err := runComposer(ctx, bin, j.dir, args, w)
-		retried := err != nil
-		if err != nil {
-			// -W free only the pins' deps
-			// thus a locked dependent bars every pin
-			// a full update can however downgrade
-			// it within its own constraints
-			buf.Reset()
-			err = runComposer(ctx, bin, j.dir, append([]string{"require", "--no-interaction", "--no-update"}, j.pins...), w)
-			if err == nil {
-				err = runComposer(ctx, bin, j.dir, []string{"update", "--no-interaction", "--no-dev"}, w)
-			}
-		}
+		err := runComposer(ctx, bin, j.dir, updateArgs(j.pins), w)
 		if err != nil {
 			msg := strings.TrimSpace(buf.String())
 			if msg == "" {
@@ -204,11 +220,7 @@ func Align(ctx context.Context, bin, root string, dirs []string, out io.Writer) 
 				rel, strings.Join(j.pins, "; "), rel, msg))
 			continue
 		}
-		suffix := ""
-		if retried {
-			suffix = " via full update"
-		}
-		done = append(done, rel+" ("+strings.Join(j.pins, "; ")+")"+suffix)
+		done = append(done, rel+" ("+strings.Join(j.pins, "; ")+")")
 	}
 	return done, errors.Join(errs...)
 }
