@@ -5,17 +5,19 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	json "encoding/json/v2"
 
 	"github.com/charmbracelet/huh"
+	"golang.org/x/term"
 
 	"github.com/t7ru/phuo/internal/fetch"
 	"github.com/t7ru/phuo/internal/installer"
+	"github.com/t7ru/phuo/internal/patch"
 	"github.com/t7ru/phuo/internal/project"
 	"github.com/t7ru/phuo/internal/source"
 	"github.com/t7ru/phuo/internal/spec"
@@ -469,23 +471,89 @@ func (c *DiffCmd) Run(ctx context.Context, cli *CLI) error {
 		}
 		return nil
 	}
-	if _, err := exec.LookPath("git"); err != nil {
-		return envErr("git is required for phuo diff (or use --name-only)")
-	}
-	args := []string{"diff", "--no-index"}
 	if c.Stat {
-		args = append(args, "--stat")
-	}
-	args = append(args, left, right)
-	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	err = cmd.Run()
-	if err != nil {
-		if ee, ok := err.(*exec.ExitError); ok && ee.ExitCode() == 1 {
-			return nil // diff found
+		stats, err := patch.Stat(left, right)
+		if err != nil {
+			return err
 		}
+		return printDiffStat(os.Stdout, stats)
+	}
+	out, err := patch.Generate(left, right)
+	if err != nil {
 		return err
 	}
-	return nil
+	_, err = os.Stdout.Write(out)
+	return err
+}
+
+func printDiffStat(w *os.File, stats []patch.FileStat) error {
+	if len(stats) == 0 {
+		return nil
+	}
+	width := 80
+	if tw, _, err := term.GetSize(int(w.Fd())); err == nil && tw > 0 {
+		width = tw
+	}
+	nameW, totalW, maxTotal := 0, 0, 0
+	for _, s := range stats {
+		if n := len(s.Path); n > nameW {
+			nameW = n
+		}
+		total := s.Added + s.Deleted
+		if n := len(strconv.Itoa(total)); n > totalW {
+			totalW = n
+		}
+		if total > maxTotal {
+			maxTotal = total
+		}
+	}
+	barW := width - nameW - totalW - 5
+	if barW < 1 {
+		barW = 1
+	}
+	var added, deleted int
+	for _, s := range stats {
+		line := " " + s.Path + " | "
+		if s.Binary {
+			line += "Bin"
+		} else if total := s.Added + s.Deleted; total > 0 {
+			line += strconv.Itoa(total) + " " + statBar(s.Added, s.Deleted, maxTotal, barW)
+		} else {
+			line += "0"
+		}
+		if _, err := fmt.Fprintln(w, line); err != nil {
+			return err
+		}
+		added += s.Added
+		deleted += s.Deleted
+	}
+	summary := " " + strconv.Itoa(len(stats)) + " " + pluralize(len(stats), "file", "files") + " changed"
+	if added > 0 {
+		summary += ", " + strconv.Itoa(added) + " " + pluralize(added, "insertion", "insertions") + "(+)"
+	}
+	if deleted > 0 {
+		summary += ", " + strconv.Itoa(deleted) + " " + pluralize(deleted, "deletion", "deletions") + "(-)"
+	}
+	_, err := fmt.Fprintln(w, summary)
+	return err
+}
+
+func statBar(added, deleted, maxTotal, width int) string {
+	total := added + deleted
+	n := total
+	if maxTotal > width {
+		n = total * width / maxTotal
+		if n == 0 {
+			n = 1
+		}
+	}
+	plus := n * added / total
+	return strings.Repeat("+", plus) + strings.Repeat("-", n-plus)
+}
+
+func pluralize(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
 }

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -215,15 +214,7 @@ func (c *DoctorCmd) Run(ctx context.Context, cli *CLI) error {
 		}
 	}
 
-	gitWarned := false
 	for key, rel := range p.Manifest.PatchedDependencies {
-		if _, err := exec.LookPath("git"); err != nil {
-			if !gitWarned {
-				rep.Warn("git not found; skipping patch checks")
-				gitWarned = true
-			}
-			break
-		}
 		path := rel
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(p.Root, rel)

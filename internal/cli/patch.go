@@ -1,14 +1,12 @@
 package cli
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -90,9 +88,6 @@ func looksLikeClone(lp project.Package) bool {
 }
 
 func patchCommit(ctx context.Context, cli *CLI, p *project.Project, key string, lp project.Package, dir, patchesDir string, rep *ui.Reporter) error {
-	if _, err := exec.LookPath("git"); err != nil {
-		return envErr("git is required")
-	}
 	if lp.Archive == "" {
 		return userErr(fmt.Sprintf("%s: no archive to diff against", keyName(key)))
 	}
@@ -112,28 +107,11 @@ func patchCommit(ctx context.Context, cli *CLI, p *project.Project, key string, 
 	if err := archive.CheckSubmodules(dir); err != nil {
 		return fmt.Errorf("%s: %w; run phuo install", key, err)
 	}
-
-	leftCopy := filepath.Join(tmp, ".left")
-	rightCopy := filepath.Join(tmp, ".right")
-	if err := copyTreeFiltered(pristine, leftCopy, false); err != nil {
-		return err
-	}
-	if err := copyTreeFiltered(dir, rightCopy, false); err != nil {
-		return err
-	}
-
-	cmd := exec.CommandContext(ctx, "git", "diff", "--no-index", "--binary", leftCopy, rightCopy)
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
-	err = cmd.Run()
+	diff, err := patch.Generate(pristine, dir)
 	if err != nil {
-		if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 1 {
-			return fmt.Errorf("git diff: %w\n%s", err, out.Bytes())
-		}
+		return err
 	}
-	diff := patch.RewriteDiffPrefixes(out.String(), filepath.ToSlash(leftCopy), filepath.ToSlash(rightCopy))
-	if strings.TrimSpace(diff) == "" {
+	if len(diff) == 0 {
 		return userErr("no local changes to commit")
 	}
 
@@ -149,7 +127,7 @@ func patchCommit(ctx context.Context, cli *CLI, p *project.Project, key string, 
 	}
 	name := keyName(key)
 	patchFile := filepath.Join(absPatches, name+".patch")
-	if err := os.WriteFile(patchFile, []byte(diff), 0o644); err != nil {
+	if err := os.WriteFile(patchFile, diff, 0o644); err != nil {
 		return err
 	}
 	relPatch := filepath.ToSlash(filepath.Join(patchesDir, name+".patch"))
@@ -161,7 +139,7 @@ func patchCommit(ctx context.Context, cli *CLI, p *project.Project, key string, 
 			relPatch = filepath.ToSlash(rel)
 		}
 	}
-	sum := sha256.Sum256([]byte(diff))
+	sum := sha256.Sum256(diff)
 	integrity := "sha256-" + base64.StdEncoding.EncodeToString(sum[:])
 
 	if p.Manifest.PatchedDependencies == nil {
