@@ -163,7 +163,7 @@ func Align(ctx context.Context, bin, root string, dirs []string, out io.Writer) 
 	if _, err := exec.LookPath(bin); err != nil {
 		cmds := make([]string, len(jobs))
 		for i, j := range jobs {
-			cmds[i] = bin + " require --no-interaction --update-no-dev -W " + strings.Join(j.pins, " ")
+			cmds[i] = "cd \"" + j.dir + "\" && \"" + bin + "\" require --no-interaction --no-update " + strings.Join(j.pins, " ") + " && \"" + bin + "\" update --no-interaction --no-dev"
 		}
 		return nil, fmt.Errorf("%s not found; run: %s", bin, strings.Join(cmds, "; "))
 	}
@@ -199,7 +199,9 @@ func Align(ctx context.Context, bin, root string, dirs []string, out io.Writer) 
 			if msg == "" {
 				msg = err.Error()
 			}
-			errs = append(errs, fmt.Errorf("%s: composer cannot match core (%s):\n%s", rel, strings.Join(j.pins, "; "), msg))
+			// named revert rejects packages added by this run
+			errs = append(errs, fmt.Errorf("%s: composer cannot match core (%s); %s left unaligned, please undo this run with: phuo revert\n%s",
+				rel, strings.Join(j.pins, "; "), rel, msg))
 			continue
 		}
 		suffix := ""
