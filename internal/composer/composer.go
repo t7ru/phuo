@@ -353,13 +353,20 @@ func runComposer(ctx context.Context, bin, dir string, args []string, out io.Wri
 	cmd.Dir = dir
 	// getenv returns the first duplicate
 	// thus, appending COMPOSER= would not win
-	env := make([]string, 0, len(os.Environ())+1)
+	env := make([]string, 0, len(os.Environ())+2)
+	allowSuperuser := false
 	for _, e := range os.Environ() {
+		if strings.HasPrefix(e, "COMPOSER_ALLOW_SUPERUSER=") {
+			allowSuperuser = true
+		}
 		if !strings.HasPrefix(e, "COMPOSER=") {
 			env = append(env, e)
 		}
 	}
 	cmd.Env = append(env, "COMPOSER=composer.json")
+	if os.Geteuid() == 0 && !allowSuperuser {
+		cmd.Env = append(cmd.Env, "COMPOSER_ALLOW_SUPERUSER=1")
+	}
 	if out != nil {
 		cmd.Stdout = out
 		cmd.Stderr = out
