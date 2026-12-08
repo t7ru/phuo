@@ -138,7 +138,7 @@ func runPlan(ctx context.Context, root, bin string, p Plan, out io.Writer, needU
 	return nil
 }
 
-// asingle package often cannot move while another lock entry want an old major
+// a single package often cannot move while another lock entry want an old major
 func Align(ctx context.Context, bin, root string, dirs []string, out io.Writer) ([]string, error) {
 	if bin == "" {
 		bin = "composer"
@@ -181,7 +181,20 @@ func Align(ctx context.Context, bin, root string, dirs []string, out io.Writer) 
 			w = io.MultiWriter(out, &buf)
 		}
 		args := append([]string{"require", "--no-interaction", "--update-no-dev", "-W"}, j.pins...)
-		if err := runComposer(ctx, bin, j.dir, args, w); err != nil {
+		err := runComposer(ctx, bin, j.dir, args, w)
+		retried := err != nil
+		if err != nil {
+			// -W free only the pins' deps
+			// thus a locked dependent bars every pin
+			// a full update can however downgrade
+			// it within its own constraints
+			buf.Reset()
+			err = runComposer(ctx, bin, j.dir, append([]string{"require", "--no-interaction", "--no-update"}, j.pins...), w)
+			if err == nil {
+				err = runComposer(ctx, bin, j.dir, []string{"update", "--no-interaction", "--no-dev"}, w)
+			}
+		}
+		if err != nil {
 			msg := strings.TrimSpace(buf.String())
 			if msg == "" {
 				msg = err.Error()
@@ -189,7 +202,11 @@ func Align(ctx context.Context, bin, root string, dirs []string, out io.Writer) 
 			errs = append(errs, fmt.Errorf("%s: composer cannot match core (%s):\n%s", rel, strings.Join(j.pins, "; "), msg))
 			continue
 		}
-		done = append(done, rel+" ("+strings.Join(j.pins, "; ")+")")
+		suffix := ""
+		if retried {
+			suffix = " via full update"
+		}
+		done = append(done, rel+" ("+strings.Join(j.pins, "; ")+")"+suffix)
 	}
 	return done, errors.Join(errs...)
 }
