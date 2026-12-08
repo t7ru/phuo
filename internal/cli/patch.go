@@ -51,12 +51,6 @@ func (c *PatchCmd) Run(ctx context.Context, cli *CLI) error {
 }
 
 func patchBegin(ctx context.Context, cli *CLI, p *project.Project, key string, lp project.Package, dir string, rep *ui.Reporter) error {
-	if _, err := exec.LookPath("git"); err != nil {
-		return envErr("git is required")
-	}
-	if err := exec.CommandContext(ctx, "git", "--version").Run(); err != nil {
-		return envErr("git is required")
-	}
 	sp, err := specForKey(p, key)
 	if err != nil {
 		return err
