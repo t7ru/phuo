@@ -5,18 +5,21 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	git "github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/config"
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/client"
+	"github.com/go-git/go-git/v6/plumbing/filemode"
 	"github.com/go-git/go-git/v6/plumbing/object"
 	"github.com/go-git/go-git/v6/plumbing/transport"
 	githttp "github.com/go-git/go-git/v6/plumbing/transport/http"
@@ -38,267 +41,279 @@ type Commit struct {
 var errStopWalk = errors.New("stop walk")
 
 func Clone(ctx context.Context, rawurl, dest, ref string, full bool) error {
-	u := strings.TrimPrefix(rawurl, "git+")
-	opts, cleanup, err := authFor(u)
+	u, opts, err := endpoint(rawurl)
 	if err != nil {
 		return err
 	}
-	defer cleanup()
-	depth := 0
-	if !full {
-		depth = 1
+	depth := 1
+	if full {
+		depth = 0
 	}
 	if err := os.RemoveAll(dest); err != nil {
 		return err
 	}
 	var repo *git.Repository
-	if isFullSHA(ref) {
-		repo, err = cloneSHA(ctx, u, dest, ref, depth, opts)
+	if h, ok := plumbing.FromHex(ref); ok && len(ref) == 40 {
+		repo, err = cloneSHA(ctx, u, dest, h, depth, opts)
 	} else {
-		repo, err = cloneRef(ctx, u, dest, ref, depth, full, opts)
+		repo, err = cloneRef(ctx, u, dest, ref, depth, opts)
 	}
 	if err != nil {
 		return err
 	}
-	defer func() { _ = repo.Close() }()
+	defer repo.Close()
 	if found, err := checkLFS(dest); err != nil {
 		return err
 	} else if found != "" {
-		rel, rerr := filepath.Rel(dest, found)
-		if rerr != nil {
-			rel = found
-		}
-		return fmt.Errorf("clone %s: LFS not supported (%s uses filter=lfs)", u, rel)
+		return fmt.Errorf("LFS not supported (%s uses filter=lfs)", found)
 	}
-	if _, err := os.Lstat(filepath.Join(dest, ".gitmodules")); err == nil {
-		wt, err := repo.Worktree()
-		if err != nil {
-			return err
-		}
-		subs, err := wt.Submodules()
-		if err != nil {
-			return err
-		}
-		if err := subs.UpdateContext(ctx, &git.SubmoduleUpdateOptions{
-			Init:              true,
-			RecurseSubmodules: git.DefaultSubmoduleRecursionDepth,
-			Depth:             depth,
-			ClientOptions:     opts,
-		}); err != nil {
-			return fmt.Errorf("clone %s: submodules: %w", u, err)
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Lstat(filepath.Join(dest, ".gitmodules")); errors.Is(err, fs.ErrNotExist) {
+		return fixModes(repo)
+	} else if err != nil {
 		return err
+	}
+	wt, err := repo.Worktree()
+	if err != nil {
+		return err
+	}
+	subs, err := wt.Submodules()
+	if err != nil {
+		return err
+	}
+	if err := subs.UpdateContext(ctx, &git.SubmoduleUpdateOptions{
+		Init:              true,
+		RecurseSubmodules: git.DefaultSubmoduleRecursionDepth,
+		Depth:             depth,
+		ClientOptions:     opts,
+	}); err != nil {
+		return fmt.Errorf("submodules: %w", err)
+	}
+	return fixModes(repo)
+}
+
+// go-git indexes Windows checkouts without exec bits
+// so git status would see every 755 file as a mode change
+func fixModes(repo *git.Repository) error {
+	if runtime.GOOS != "windows" {
+		return nil
+	}
+	cfg, err := repo.Config()
+	if err != nil {
+		return err
+	}
+	cfg.Core.FileMode = false
+	if err := repo.SetConfig(cfg); err != nil {
+		return err
+	}
+	head, err := repo.Head()
+	if err != nil {
+		return err
+	}
+	commit, err := repo.CommitObject(head.Hash())
+	if err != nil {
+		return err
+	}
+	tree, err := commit.Tree()
+	if err != nil {
+		return err
+	}
+	modes := map[string]filemode.FileMode{}
+	w := object.NewTreeWalker(tree, true, nil)
+	for {
+		name, e, err := w.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			w.Close()
+			return err
+		}
+		if e.Mode != filemode.Regular && e.Mode != filemode.Dir {
+			modes[name] = e.Mode
+		}
+	}
+	w.Close()
+	idx, err := repo.Storer.Index()
+	if err != nil {
+		return err
+	}
+	for _, e := range idx.Entries {
+		if m, ok := modes[e.Name]; ok {
+			e.Mode = m
+		}
+	}
+	if err := repo.Storer.SetIndex(idx); err != nil {
+		return err
+	}
+	wt, err := repo.Worktree()
+	if err != nil {
+		return err
+	}
+	subs, err := wt.Submodules()
+	if err != nil {
+		return err
+	}
+	for _, sub := range subs {
+		r, err := sub.Repository()
+		if err != nil {
+			return err
+		}
+		err = fixModes(r)
+		r.Close()
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-func cloneRef(ctx context.Context, u, dest, ref string, depth int, full bool, opts []client.Option) (*git.Repository, error) {
+func cloneRef(ctx context.Context, u, dest, ref string, depth int, opts []client.Option) (*git.Repository, error) {
 	o := &git.CloneOptions{
 		URL:           u,
 		ClientOptions: opts,
-		SingleBranch:  !full,
+		SingleBranch:  depth > 0,
 		Depth:         depth,
+		ReferenceName: plumbing.HEAD,
 	}
 	if ref == "" || ref == "HEAD" {
-		o.ReferenceName = plumbing.HEAD
-	} else {
-		o.ReferenceName = plumbing.NewBranchReferenceName(ref)
+		return git.PlainCloneContext(ctx, dest, o)
 	}
+	o.ReferenceName = plumbing.NewBranchReferenceName(ref)
 	repo, err := git.PlainCloneContext(ctx, dest, o)
-	if err != nil && ref != "" && ref != "HEAD" {
-		if rmErr := os.RemoveAll(dest); rmErr != nil {
-			return nil, rmErr
-		}
-		o.ReferenceName = plumbing.NewTagReferenceName(ref)
-		repo, err = git.PlainCloneContext(ctx, dest, o)
+	if !errors.Is(err, git.ErrRemoteRefNotFound) {
+		return repo, err
 	}
-	if err != nil {
-		return nil, fmt.Errorf("clone %s: %w", u, err)
+	if err := os.RemoveAll(dest); err != nil {
+		return nil, err
 	}
-	return repo, nil
+	o.ReferenceName = plumbing.NewTagReferenceName(ref)
+	return git.PlainCloneContext(ctx, dest, o)
 }
 
-func cloneSHA(ctx context.Context, u, dest, sha string, depth int, opts []client.Option) (*git.Repository, error) {
-	h, ok := plumbing.FromHex(sha)
-	if !ok {
-		return nil, fmt.Errorf("clone %s: invalid sha %q", u, sha)
-	}
+func cloneSHA(ctx context.Context, u, dest string, h plumbing.Hash, depth int, opts []client.Option) (*git.Repository, error) {
 	repo, err := git.PlainInit(dest, false)
 	if err != nil {
 		return nil, err
 	}
 	branches := []config.RefSpec{"+refs/heads/*:refs/remotes/origin/*"}
-	if _, err := repo.CreateRemote(&config.RemoteConfig{
-		Name:  "origin",
-		URLs:  []string{u},
-		Fetch: branches,
-	}); err != nil {
+	if _, err := repo.CreateRemote(&config.RemoteConfig{Name: "origin", URLs: []string{u}, Fetch: branches}); err != nil {
 		return nil, err
 	}
-	fetch := func(specs []config.RefSpec, d int) error {
-		err := repo.FetchContext(ctx, &git.FetchOptions{
-			RemoteName:    "origin",
-			RefSpecs:      specs,
-			Depth:         d,
-			Tags:          git.NoTags,
-			ClientOptions: opts,
-		})
+	fetch := func(specs []config.RefSpec, depth int) error {
+		err := repo.FetchContext(ctx, &git.FetchOptions{RefSpecs: specs, Depth: depth, Tags: git.NoTags, ClientOptions: opts})
 		if errors.Is(err, git.NoErrAlreadyUpToDate) {
 			return nil
 		}
 		return err
 	}
+	sha := h.String()
 	err = fetch([]config.RefSpec{config.RefSpec(sha + ":" + sha)}, depth)
 	if errors.Is(err, git.ErrExactSHA1NotSupported) {
-		if err := fetch(branches, depth); err != nil {
-			return nil, fmt.Errorf("fetch %s@%s: %w", u, sha, err)
-		}
-		wt, err := repo.Worktree()
-		if err != nil {
-			return nil, err
-		}
-		err = wt.Checkout(&git.CheckoutOptions{Hash: h})
-		if errors.Is(err, plumbing.ErrObjectNotFound) && depth == 1 {
-			if ferr := fetch(branches, 0); ferr != nil {
-				return nil, fmt.Errorf("fetch %s@%s: %w", u, sha, ferr)
-			}
-			err = wt.Checkout(&git.CheckoutOptions{Hash: h})
-		}
-		if err != nil {
-			return nil, fmt.Errorf("checkout %s: %w", sha, err)
-		}
-		return repo, nil
+		err = fetch(branches, depth)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("fetch %s@%s: %w", u, sha, err)
+		return nil, fmt.Errorf("fetch %s: %w", sha, err)
 	}
 	wt, err := repo.Worktree()
 	if err != nil {
 		return nil, err
 	}
-	if err := wt.Checkout(&git.CheckoutOptions{Hash: h}); err != nil {
+	err = wt.Checkout(&git.CheckoutOptions{Hash: h})
+	// without exact-sha fetch only shallow branch tips came down
+	if errors.Is(err, plumbing.ErrObjectNotFound) && depth > 0 {
+		if err = fetch(branches, 0); err == nil {
+			err = wt.Checkout(&git.CheckoutOptions{Hash: h})
+		}
+	}
+	if err != nil {
 		return nil, fmt.Errorf("checkout %s: %w", sha, err)
 	}
 	return repo, nil
 }
 
 func LsRemote(ctx context.Context, rawurl, ref string) (string, string, error) {
-	u := strings.TrimPrefix(rawurl, "git+")
-	opts, cleanup, err := authFor(u)
+	u, opts, err := endpoint(rawurl)
 	if err != nil {
 		return "", "", err
 	}
-	defer cleanup()
-	remote := git.NewRemote(memory.NewStorage(), &config.RemoteConfig{
-		Name: "origin",
-		URLs: []string{u},
-	})
-	refs, err := remote.ListContext(ctx, &git.ListOptions{ClientOptions: opts})
+	remote := git.NewRemote(memory.NewStorage(), &config.RemoteConfig{Name: "origin", URLs: []string{u}})
+	refs, err := remote.ListContext(ctx, &git.ListOptions{ClientOptions: opts, PeelingOption: git.AppendPeeled})
 	if err != nil {
-		return "", "", fmt.Errorf("ls-remote %s: %w", u, err)
+		return "", "", err
 	}
-	sha, resolved, err := selectRef(refs, ref)
-	if err != nil {
-		return "", "", fmt.Errorf("ls-remote %s: %w", u, err)
-	}
-	return sha, resolved, nil
+	return selectRef(refs, ref)
 }
 
 func selectRef(refs []*plumbing.Reference, ref string) (string, string, error) {
-	byName := make(map[string]*plumbing.Reference, len(refs))
+	byName := make(map[plumbing.ReferenceName]*plumbing.Reference, len(refs))
 	for _, r := range refs {
-		byName[string(r.Name())] = r
+		byName[r.Name()] = r
 	}
 	if ref == "" || ref == "HEAD" {
-		head, ok := byName[string(plumbing.HEAD)]
+		head, ok := byName[plumbing.HEAD]
 		if !ok {
 			return "", "", fmt.Errorf("HEAD not found")
 		}
-		if head.Type() == plumbing.SymbolicReference {
-			target := head.Target()
-			t, ok := byName[string(target)]
-			if !ok || t.Hash().IsZero() {
-				return "", "", fmt.Errorf("HEAD target %s not found", target)
-			}
-			resolved := "HEAD"
-			if rest, ok := strings.CutPrefix(string(target), "refs/heads/"); ok {
-				resolved = rest
-			}
-			return t.Hash().String(), resolved, nil
+		if head.Type() != plumbing.SymbolicReference {
+			return head.Hash().String(), "HEAD", nil
 		}
-		if head.Hash().IsZero() {
-			return "", "", fmt.Errorf("HEAD not found")
+		t, ok := byName[head.Target()]
+		if !ok {
+			return "", "", fmt.Errorf("HEAD target %s not found", head.Target())
 		}
-		return head.Hash().String(), "HEAD", nil
+		resolved := "HEAD"
+		if t.Name().IsBranch() {
+			resolved = t.Name().Short()
+		}
+		return t.Hash().String(), resolved, nil
 	}
-	var names []string
-	if strings.HasPrefix(ref, "refs/") {
-		names = []string{ref}
-	} else {
-		names = []string{"refs/heads/" + ref, "refs/tags/" + ref}
+	names := []plumbing.ReferenceName{plumbing.ReferenceName(ref)}
+	if !strings.HasPrefix(ref, "refs/") {
+		names = []plumbing.ReferenceName{plumbing.NewBranchReferenceName(ref), plumbing.NewTagReferenceName(ref)}
 	}
 	for _, n := range names {
-		if r, ok := byName[n]; ok && !r.Hash().IsZero() {
+		if p, ok := byName[plumbing.ReferenceName(string(n)+"^{}")]; ok {
+			return p.Hash().String(), ref, nil
+		}
+		if r, ok := byName[n]; ok {
 			return r.Hash().String(), ref, nil
 		}
-	}
-	if r, ok := byName[ref]; ok && !r.Hash().IsZero() {
-		return r.Hash().String(), ref, nil
 	}
 	return "", "", fmt.Errorf("ref %q not found", ref)
 }
 
 func Log(ctx context.Context, localDir, cloneURL, from, to string) ([]Commit, error) {
-	var repo *git.Repository
-	if localDir != "" {
-		r, err := git.PlainOpen(localDir)
-		if err != nil {
-			return nil, fmt.Errorf("open %s: %w", localDir, err)
-		}
-		repo = r
-	} else if cloneURL != "" {
-		u := strings.TrimPrefix(cloneURL, "git+")
-		opts, cleanup, err := authFor(u)
-		if err != nil {
-			return nil, err
-		}
-		defer cleanup()
-		tmp, err := os.MkdirTemp("", "phuo-log-*")
-		if err != nil {
-			return nil, err
-		}
-		defer os.RemoveAll(tmp)
-		r, err := git.PlainCloneContext(ctx, filepath.Join(tmp, "repo"), &git.CloneOptions{
-			URL:           u,
-			Bare:          true,
-			ClientOptions: opts,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("clone %s: %w", u, err)
-		}
-		repo = r
-	} else {
-		return nil, errors.New("git log: no local checkout or clone URL")
-	}
-	defer func() { _ = repo.Close() }()
 	fromHash, ok1 := plumbing.FromHex(from)
 	toHash, ok2 := plumbing.FromHex(to)
 	if !ok1 || !ok2 {
-		return nil, fmt.Errorf("git log: invalid range %q..%q", from, to)
+		return nil, fmt.Errorf("invalid range %q..%q", from, to)
 	}
-	iter, err := repo.Log(&git.LogOptions{
-		From:  toHash,
-		To:    fromHash,
-		Order: git.LogOrderCommitterTime,
-	})
+	var repo *git.Repository
+	var err error
+	if localDir != "" {
+		repo, err = git.PlainOpen(localDir)
+	} else {
+		var u string
+		var opts []client.Option
+		if u, opts, err = endpoint(cloneURL); err != nil {
+			return nil, err
+		}
+		// extension histories are small enough to keep in memory
+		repo, err = git.CloneContext(ctx, memory.NewStorage(), nil, &git.CloneOptions{URL: u, ClientOptions: opts})
+	}
 	if err != nil {
-		return nil, fmt.Errorf("git log: %w", err)
+		return nil, err
+	}
+	defer repo.Close()
+	iter, err := repo.Log(&git.LogOptions{From: toHash, To: fromHash, Order: git.LogOrderCommitterTime})
+	if err != nil {
+		return nil, err
 	}
 	defer iter.Close()
 	var out []Commit
 	err = iter.ForEach(func(c *object.Commit) error {
-		if c.Hash.Equal(fromHash) {
+		// go-git's To is inclusive
+		if c.Hash == fromHash {
 			return nil
 		}
 		subj, _, _ := strings.Cut(c.Message, "\n")
@@ -311,25 +326,18 @@ func Log(ctx context.Context, localDir, cloneURL, from, to string) ([]Commit, er
 		})
 		return nil
 	})
-	if err != nil {
-		return nil, fmt.Errorf("git log: %w", err)
-	}
-	return out, nil
+	return out, err
 }
 
 func checkLFS(dest string) (string, error) {
 	var found string
 	err := filepath.WalkDir(dest, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
+		switch {
+		case err != nil:
 			return err
-		}
-		if d.IsDir() {
-			if d.Name() == ".git" && path != dest {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if d.Name() != ".gitattributes" {
+		case d.IsDir() && d.Name() == ".git":
+			return filepath.SkipDir
+		case d.IsDir() || d.Name() != ".gitattributes":
 			return nil
 		}
 		b, err := os.ReadFile(path)
@@ -337,7 +345,7 @@ func checkLFS(dest string) (string, error) {
 			return err
 		}
 		if strings.Contains(string(b), "filter=lfs") {
-			found = path
+			found = path[len(dest)+1:]
 			return errStopWalk
 		}
 		return nil
@@ -345,41 +353,28 @@ func checkLFS(dest string) (string, error) {
 	if errors.Is(err, errStopWalk) {
 		return found, nil
 	}
-	if err != nil {
-		return "", err
-	}
-	return "", nil
+	return found, err
 }
 
-func authFor(rawurl string) ([]client.Option, func(), error) {
-	noop := func() {}
-	u, err := transport.ParseURL(rawurl)
+func endpoint(raw string) (string, []client.Option, error) {
+	raw = strings.TrimPrefix(raw, "git+")
+	u, err := transport.ParseURL(raw)
 	if err != nil {
-		return nil, noop, fmt.Errorf("parse %s: %w", rawurl, err)
+		return "", nil, fmt.Errorf("parse %s: %w", raw, err)
 	}
 	switch u.Scheme {
 	case "http", "https":
-		return httpAuth(u), noop, nil
+		return raw, httpAuth(u), nil
 	case "ssh":
-		a, cleanup, err := sshAuth(sshUser(u))
-		if err != nil {
-			return nil, noop, err
+		if a := sshAuth(sshUser(u)); a != nil {
+			return raw, []client.Option{client.WithSSHAuth(a)}, nil
 		}
-		if a == nil {
-			return nil, cleanup, nil
-		}
-		return []client.Option{client.WithSSHAuth(a)}, cleanup, nil
-	default:
-		return nil, noop, nil
 	}
+	return raw, nil, nil
 }
 
 func httpAuth(u *url.URL) []client.Option {
-	v := fetch.AuthFor(u.Hostname())
-	if v == "" {
-		return nil
-	}
-	user, pass, ok := parseBasicAuth(v)
+	user, pass, ok := parseBasicAuth(fetch.AuthFor(u.Hostname()))
 	if !ok {
 		return nil
 	}
@@ -400,40 +395,43 @@ func parseBasicAuth(v string) (string, string, bool) {
 }
 
 func sshUser(u *url.URL) string {
-	if u.User != nil {
-		if name := u.User.Username(); name != "" {
-			return name
-		}
+	if u.User != nil && u.User.Username() != "" {
+		return u.User.Username()
 	}
 	return "git"
 }
 
-func sshAuth(user string) (client.SSHAuth, func(), error) {
-	noop := func() {}
-	if user == "" {
-		user = "git"
+var (
+	sshMu    sync.Mutex
+	sshCache = map[string]client.SSHAuth{}
+)
+
+// parallel clones share one agent connection and passphrase prompt
+func sshAuth(user string) client.SSHAuth {
+	sshMu.Lock()
+	defer sshMu.Unlock()
+	a, ok := sshCache[user]
+	if !ok {
+		a = loadSSHAuth(user)
+		sshCache[user] = a
 	}
+	return a
+}
+
+func loadSSHAuth(user string) client.SSHAuth {
 	if sshagent.Available() {
-		useAgent := runtime.GOOS == "windows"
-		if !useAgent {
-			ag, conn, err := sshagent.New()
-			if err == nil {
-				keys, lerr := ag.List()
-				if conn != nil {
-					conn.Close()
-				}
-				useAgent = lerr == nil && len(keys) > 0
+		if ag, conn, err := sshagent.New(); err == nil {
+			if keys, err := ag.List(); err == nil && len(keys) > 0 {
+				return &gitssh.PublicKeysCallback{User: user, Callback: ag.Signers}
 			}
-		}
-		if useAgent {
-			if a, err := gitssh.NewSSHAgentAuth(user); err == nil {
-				return a, func() { _ = a.Close() }, nil
+			if conn != nil {
+				conn.Close()
 			}
 		}
 	}
 	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return nil, noop, nil
+	if err != nil {
+		return nil
 	}
 	var encPath string
 	var encData []byte
@@ -445,35 +443,24 @@ func sshAuth(user string) (client.SSHAuth, func(), error) {
 		}
 		signer, err := gossh.ParsePrivateKey(data)
 		if err == nil {
-			return &gitssh.PublicKeys{User: user, Signer: signer}, noop, nil
+			return &gitssh.PublicKeys{User: user, Signer: signer}
 		}
 		if _, isPass := errors.AsType[*gossh.PassphraseMissingError](err); isPass && encPath == "" {
 			encPath, encData = path, data
 		}
 	}
-	if encPath != "" && term.IsTerminal(int(os.Stdin.Fd())) {
-		fmt.Fprintf(os.Stderr, "Enter passphrase for %s: ", encPath)
-		pw, err := term.ReadPassword(int(os.Stdin.Fd()))
-		fmt.Fprintln(os.Stderr)
-		if err == nil {
-			if signer, err := gossh.ParsePrivateKeyWithPassphrase(encData, pw); err == nil {
-				return &gitssh.PublicKeys{User: user, Signer: signer}, noop, nil
-			}
-		}
+	if encPath == "" || !term.IsTerminal(int(os.Stdin.Fd())) {
+		return nil
 	}
-	return nil, noop, nil
-}
-
-func isFullSHA(s string) bool {
-	if len(s) != 40 {
-		return false
+	fmt.Fprintf(os.Stderr, "Enter passphrase for %s: ", encPath)
+	pw, err := term.ReadPassword(int(os.Stdin.Fd()))
+	fmt.Fprintln(os.Stderr)
+	if err != nil {
+		return nil
 	}
-	for i := 0; i < 40; i++ {
-		c := s[i]
-		if c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F' {
-			continue
-		}
-		return false
+	signer, err := gossh.ParsePrivateKeyWithPassphrase(encData, pw)
+	if err != nil {
+		return nil
 	}
-	return true
+	return &gitssh.PublicKeys{User: user, Signer: signer}
 }

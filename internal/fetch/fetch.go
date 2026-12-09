@@ -12,7 +12,6 @@ import (
 	"io"
 	"math/rand/v2"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -161,23 +160,6 @@ func hostAuth() map[string]string {
 }
 
 func AuthFor(host string) string { return hostAuth()[host] }
-
-// send Authorization via http.extraHeader so the token isn't in argv or the clone URL
-func GitEnv(rawURL string) []string {
-	u, err := url.Parse(rawURL)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") {
-		return nil
-	}
-	h := AuthFor(u.Hostname())
-	if h == "" {
-		return nil
-	}
-	return []string{
-		"GIT_CONFIG_COUNT=1",
-		"GIT_CONFIG_KEY_0=http." + u.Scheme + "://" + u.Host + "/.extraHeader",
-		"GIT_CONFIG_VALUE_0=Authorization: " + h,
-	}
-}
 
 type uaTransport struct {
 	base http.RoundTripper
