@@ -3,8 +3,6 @@ package cli
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -1248,43 +1246,6 @@ func formatSize(n int64) string {
 	}
 }
 
-var diffExclude = map[string]bool{
-	"vendor": true, ".git": true, ".phuo.json": true, "gitinfo.json": true, "version": true, "i18n": true,
-}
-
-func copyTreeFiltered(src, dst string, all bool) error {
-	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(src, path)
-		if err != nil {
-			return err
-		}
-		if rel == "." {
-			return os.MkdirAll(dst, 0o755)
-		}
-		if !all {
-			base := filepath.Base(rel)
-			top, _, _ := strings.Cut(filepath.ToSlash(rel), "/")
-			if diffExclude[base] || diffExclude[top] {
-				if d.IsDir() {
-					return fs.SkipDir
-				}
-				return nil
-			}
-		}
-		target := filepath.Join(dst, rel)
-		if d.IsDir() {
-			return os.MkdirAll(target, 0o755)
-		}
-		if d.Type()&os.ModeSymlink != 0 {
-			return nil
-		}
-		return copyFile(path, target)
-	})
-}
-
 func copyFile(src, dst string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
@@ -1300,59 +1261,4 @@ func copyFile(src, dst string) error {
 	}
 	_, err = io.Copy(out, in)
 	return errors.Join(err, out.Close())
-}
-
-func nameOnlyDiff(left, right string) ([]string, error) {
-	leftHashes, err := hashTree(left)
-	if err != nil {
-		return nil, err
-	}
-	rightHashes, err := hashTree(right)
-	if err != nil {
-		return nil, err
-	}
-	var changed []string
-	seen := map[string]bool{}
-	for path, h := range leftHashes {
-		seen[path] = true
-		if rightHashes[path] != h {
-			changed = append(changed, path)
-		}
-	}
-	for path := range rightHashes {
-		if !seen[path] {
-			changed = append(changed, path)
-		}
-	}
-	slices.Sort(changed)
-	return changed, nil
-}
-
-func hashTree(root string) (map[string]string, error) {
-	out := map[string]string{}
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() || d.Type()&os.ModeSymlink != 0 {
-			return nil
-		}
-		rel, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		f, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		h := sha256.New()
-		_, err = io.Copy(h, f)
-		f.Close()
-		if err != nil {
-			return err
-		}
-		out[filepath.ToSlash(rel)] = hex.EncodeToString(h.Sum(nil))
-		return nil
-	})
-	return out, err
 }

@@ -986,6 +986,7 @@ func (pl *Plan) gitClone(ctx context.Context, res source.Resolved, dest string, 
 		return fmt.Errorf("offline: cannot clone %s", res.Name)
 	}
 	if full {
+		// go-git full clones spike memory
 		pl.fullMu.Lock()
 		defer pl.fullMu.Unlock()
 	}
@@ -1233,7 +1234,7 @@ func (pl *Plan) applyPkgPatch(ctx context.Context, it *workItem, reporter *ui.Re
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(pl.p.Root, rel)
 	}
-	err := patch.Apply(ctx, path, it.pkgRoot, false)
+	err := patch.Apply(ctx, path, it.pkgRoot)
 	if err != nil {
 		if pl.opts.Force {
 			reporter.Warn("patch %s failed for %s@%s; installing unpatched", rel, it.res.Name, shortSHA(it.res.SHA))

@@ -444,22 +444,8 @@ func (c *DiffCmd) Run(ctx context.Context, cli *CLI) error {
 		return userErr(fmt.Sprintf("%s is not installed", c.Name))
 	}
 
-	left := installed
-	right := pkgRoot
-	if !c.All {
-		leftCopy := filepath.Join(tmp, ".left")
-		rightCopy := filepath.Join(tmp, ".right")
-		if err := copyTreeFiltered(installed, leftCopy, false); err != nil {
-			return err
-		}
-		if err := copyTreeFiltered(pkgRoot, rightCopy, false); err != nil {
-			return err
-		}
-		left, right = leftCopy, rightCopy
-	}
-
 	if c.NameOnly {
-		changed, err := nameOnlyDiff(left, right)
+		changed, err := patch.Changed(installed, pkgRoot, c.All)
 		if err != nil {
 			return err
 		}
@@ -472,13 +458,13 @@ func (c *DiffCmd) Run(ctx context.Context, cli *CLI) error {
 		return nil
 	}
 	if c.Stat {
-		stats, err := patch.Stat(left, right)
+		stats, err := patch.Stat(pkgRoot, installed, c.All)
 		if err != nil {
 			return err
 		}
 		return printDiffStat(os.Stdout, stats)
 	}
-	out, err := patch.Generate(left, right)
+	out, err := patch.Generate(pkgRoot, installed, c.All)
 	if err != nil {
 		return err
 	}
@@ -494,23 +480,12 @@ func printDiffStat(w *os.File, stats []patch.FileStat) error {
 	if tw, _, err := term.GetSize(int(w.Fd())); err == nil && tw > 0 {
 		width = tw
 	}
-	nameW, totalW, maxTotal := 0, 0, 0
+	nameW, maxTotal := 0, 0
 	for _, s := range stats {
-		if n := len(s.Path); n > nameW {
-			nameW = n
-		}
-		total := s.Added + s.Deleted
-		if n := len(strconv.Itoa(total)); n > totalW {
-			totalW = n
-		}
-		if total > maxTotal {
-			maxTotal = total
-		}
+		nameW = max(nameW, len(s.Path))
+		maxTotal = max(maxTotal, s.Added+s.Deleted)
 	}
-	barW := width - nameW - totalW - 5
-	if barW < 1 {
-		barW = 1
-	}
+	barW := max(width-nameW-len(strconv.Itoa(maxTotal))-5, 1)
 	var added, deleted int
 	for _, s := range stats {
 		line := " " + s.Path + " | "
@@ -542,10 +517,7 @@ func statBar(added, deleted, maxTotal, width int) string {
 	total := added + deleted
 	n := total
 	if maxTotal > width {
-		n = total * width / maxTotal
-		if n == 0 {
-			n = 1
-		}
+		n = max(total*width/maxTotal, 1)
 	}
 	plus := n * added / total
 	return strings.Repeat("+", plus) + strings.Repeat("-", n-plus)

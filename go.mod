@@ -10,7 +10,6 @@ require (
 	github.com/go-git/go-git/v6 v6.0.0-beta.2
 	github.com/posener/complete v1.2.3
 	github.com/sahilm/fuzzy v0.1.3
-	github.com/sourcegraph/go-diff v0.11.0
 	github.com/willabides/kongplete v0.4.0
 	golang.org/x/crypto v0.59.0
 	golang.org/x/sync v0.25.0

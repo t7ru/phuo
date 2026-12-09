@@ -107,7 +107,7 @@ func patchCommit(ctx context.Context, cli *CLI, p *project.Project, key string, 
 	if err := archive.CheckSubmodules(dir); err != nil {
 		return fmt.Errorf("%s: %w; run phuo install", key, err)
 	}
-	diff, err := patch.Generate(pristine, dir)
+	diff, err := patch.Generate(pristine, dir, false)
 	if err != nil {
 		return err
 	}

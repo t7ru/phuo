@@ -17,82 +17,91 @@ import (
 )
 
 type FileStat struct {
-	Path    string
-	Added   int
-	Deleted int
-	Binary  bool
+	Path           string
+	Added, Deleted int
+	Binary         bool
 }
 
-type treeEntry struct {
+type side struct {
 	exists bool
 	mode   uint32
 	data   []byte
-	link   string
-	isLink bool
 }
 
 type change struct {
-	path string
-	old  treeEntry
-	new  treeEntry
+	path     string
+	old, new side
 }
 
-var diffExclude = map[string]bool{
+type walked struct {
+	abs  string
+	size int64
+	mode uint32
+	link string
+}
+
+var Exclude = map[string]bool{
 	"vendor": true, ".git": true, ".phuo.json": true, "gitinfo.json": true, "version": true, "i18n": true,
 }
 
-func Generate(a, b string) ([]byte, error) {
-	cs, err := collectChanges(a, b)
+func Generate(a, b string, all bool) ([]byte, error) {
+	cs, err := changes(a, b, all)
 	if err != nil {
 		return nil, err
 	}
-	var out bytes.Buffer
+	var out []byte
 	for _, c := range cs {
-		sec, err := buildSection(c)
-		if err != nil {
+		if out, err = appendSection(out, c); err != nil {
 			return nil, err
 		}
-		out.Write(sec)
 	}
-	return out.Bytes(), nil
+	return out, nil
 }
 
-func Stat(a, b string) ([]FileStat, error) {
-	cs, err := collectChanges(a, b)
+func Changed(a, b string, all bool) ([]string, error) {
+	cs, err := changes(a, b, all)
 	if err != nil {
 		return nil, err
 	}
-	stats := make([]FileStat, 0, len(cs))
-	for _, c := range cs {
-		s := FileStat{Path: c.path, Binary: binaryChange(c)}
-		if !s.Binary {
-			if contentChanged(c) {
-				if err := checkTextSize(c); err != nil {
-					return nil, err
-				}
-			}
-			for _, h := range textdiff.Hunks(c.old.data, c.new.data) {
-				for _, e := range h.Edits {
-					switch e.Op {
-					case ndiff.Delete:
-						s.Deleted++
-					case ndiff.Insert:
-						s.Added++
-					}
-				}
+	names := make([]string, len(cs))
+	for i, c := range cs {
+		names[i] = c.path
+	}
+	return names, nil
+}
+
+func Stat(a, b string, all bool) ([]FileStat, error) {
+	cs, err := changes(a, b, all)
+	if err != nil {
+		return nil, err
+	}
+	stats := make([]FileStat, len(cs))
+	for i, c := range cs {
+		stats[i] = FileStat{Path: c.path, Binary: c.binary()}
+		if stats[i].Binary || !c.contentChanged() {
+			continue
+		}
+		if err := c.checkTextSize(); err != nil {
+			return nil, err
+		}
+		for _, e := range textdiff.Edits(c.old.data, c.new.data) {
+			switch e.Op {
+			case ndiff.Delete:
+				stats[i].Deleted++
+			case ndiff.Insert:
+				stats[i].Added++
 			}
 		}
-		stats = append(stats, s)
 	}
 	return stats, nil
 }
 
-func collectChanges(a, b string) ([]change, error) {
-	am, err := collectTree(a)
+func changes(a, b string, all bool) ([]change, error) {
+	am, err := walkTree(a, all)
 	if err != nil {
 		return nil, err
 	}
-	bm, err := collectTree(b)
+	bm, err := walkTree(b, all)
 	if err != nil {
 		return nil, err
 	}
@@ -106,219 +115,169 @@ func collectChanges(a, b string) ([]change, error) {
 		}
 	}
 	slices.Sort(keys)
-	changes := make([]change, 0, len(keys))
+	var cs []change
 	for _, k := range keys {
 		ae, aok := am[k]
 		be, bok := bm[k]
-		if aok && bok && ae.isLink && be.isLink {
+		if aok && bok && ae.link != "" && be.link != "" {
 			if ae.link == be.link {
 				continue
 			}
 			return nil, fmt.Errorf("%s: symlink target changed", k)
 		}
-		if (aok && ae.isLink) || (bok && be.isLink) {
+		if ae.link != "" || be.link != "" {
 			return nil, fmt.Errorf("%s: symlink type changed", k)
 		}
-		if aok && bok && ae.mode == be.mode && bytes.Equal(ae.data, be.data) {
-			continue
+		c := change{path: k}
+		if aok {
+			if c.old, err = load(ae); err != nil {
+				return nil, err
+			}
 		}
-		changes = append(changes, change{path: k, old: ae, new: be})
+		if bok {
+			if aok && ae.size == be.size && ae.mode == be.mode {
+				same, err := sameContent(be.abs, c.old.data)
+				if err != nil {
+					return nil, err
+				}
+				if same {
+					continue
+				}
+			}
+			if c.new, err = load(be); err != nil {
+				return nil, err
+			}
+		}
+		cs = append(cs, c)
 	}
-	return changes, nil
+	return cs, nil
 }
 
-func collectTree(root string) (map[string]treeEntry, error) {
-	tree := make(map[string]treeEntry)
+func sameContent(abs string, want []byte) (bool, error) {
+	data, err := os.ReadFile(abs)
+	return bytes.Equal(data, want), err
+}
+
+func load(w walked) (side, error) {
+	data, err := os.ReadFile(w.abs)
+	return side{exists: true, mode: w.mode, data: data}, err
+}
+
+func walkTree(root string, all bool) (map[string]walked, error) {
+	tree := map[string]walked{}
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		rel, err := filepath.Rel(root, p)
-		if err != nil {
+		if err != nil || rel == "." {
 			return err
 		}
-		if rel == "." {
-			return nil
-		}
 		rel = filepath.ToSlash(rel)
-		base := path.Base(rel)
-		top, _, _ := strings.Cut(rel, "/")
-		if diffExclude[base] || diffExclude[top] {
-			if d.IsDir() {
-				return fs.SkipDir
+		if !all {
+			top, _, _ := strings.Cut(rel, "/")
+			if Exclude[path.Base(rel)] || Exclude[top] {
+				if d.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
 			}
-			return nil
 		}
 		if d.IsDir() {
 			return nil
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			target, err := os.Readlink(p)
+			tree[rel] = walked{link: target}
+			return err
+		}
+		if !d.Type().IsRegular() {
+			return fmt.Errorf("%s: unsupported file type", rel)
 		}
 		info, err := d.Info()
 		if err != nil {
 			return err
 		}
-		mode := info.Mode()
-		if mode&fs.ModeSymlink != 0 {
-			target, err := os.Readlink(p)
-			if err != nil {
-				return err
-			}
-			tree[rel] = treeEntry{exists: true, isLink: true, link: target}
-			return nil
+		w := walked{abs: p, size: info.Size(), mode: 0o100644}
+		if info.Mode().Perm()&0o111 != 0 {
+			w.mode = 0o100755
 		}
-		if !mode.IsRegular() {
-			return fmt.Errorf("%s: unsupported file type", rel)
-		}
-		data, err := os.ReadFile(p)
-		if err != nil {
-			return err
-		}
-		entry := treeEntry{exists: true, data: data, mode: 0o100644}
-		if mode.Perm()&0o111 != 0 {
-			entry.mode = 0o100755
-		}
-		tree[rel] = entry
+		tree[rel] = w
 		return nil
 	})
 	return tree, err
 }
 
-func contentChanged(c change) bool {
+func (c change) contentChanged() bool {
 	return !c.old.exists || !c.new.exists || !bytes.Equal(c.old.data, c.new.data)
 }
 
-func binaryChange(c change) bool {
-	return (c.old.exists && isBinary(c.old.data)) || (c.new.exists && isBinary(c.new.data))
+func (c change) binary() bool {
+	return isBinary(c.old.data) || isBinary(c.new.data)
 }
 
+// git's binary heuristic
 func isBinary(data []byte) bool {
-	head := data
-	if len(head) > 8000 {
-		head = head[:8000]
-	}
-	return bytes.IndexByte(head, 0) >= 0
+	return bytes.IndexByte(data[:min(len(data), 8000)], 0) >= 0
 }
 
-func buildSection(c change) ([]byte, error) {
-	if contentChanged(c) && binaryChange(c) {
-		return buildBinaryChange(c)
-	}
-	return buildTextChange(c)
-}
-
-func buildTextChange(c change) ([]byte, error) {
-	var out bytes.Buffer
-	fmt.Fprintf(&out, "diff --git %s %s\n", gitPath("a/"+c.path), gitPath("b/"+c.path))
-	newFile := !c.old.exists
-	deleted := !c.new.exists
-	modeChanged := c.old.exists && c.new.exists && c.old.mode != c.new.mode
+func appendSection(out []byte, c change) ([]byte, error) {
+	a, b := "a/"+c.path, "b/"+c.path
+	out = fmt.Appendf(out, "diff --git %s %s\n", gitPath(a), gitPath(b))
+	newFile, deleted := !c.old.exists, !c.new.exists
+	modeChanged := !newFile && !deleted && c.old.mode != c.new.mode
 	switch {
 	case newFile:
-		fmt.Fprintf(&out, "new file mode %06o\n", c.new.mode)
+		out = fmt.Appendf(out, "new file mode %06o\n", c.new.mode)
+		a = "/dev/null"
 	case deleted:
-		fmt.Fprintf(&out, "deleted file mode %06o\n", c.old.mode)
+		out = fmt.Appendf(out, "deleted file mode %06o\n", c.old.mode)
+		b = "/dev/null"
 	case modeChanged:
-		fmt.Fprintf(&out, "old mode %06o\nnew mode %06o\n", c.old.mode, c.new.mode)
+		out = fmt.Appendf(out, "old mode %06o\nnew mode %06o\n", c.old.mode, c.new.mode)
 	}
-	if !contentChanged(c) {
-		return out.Bytes(), nil
+	if !c.contentChanged() {
+		return out, nil
 	}
-	if err := checkTextSize(c); err != nil {
+	out = fmt.Appendf(out, "index %s..%s", blobHash(c.old), blobHash(c.new))
+	if !newFile && !deleted && !modeChanged {
+		out = fmt.Appendf(out, " %06o", c.new.mode)
+	}
+	out = append(out, '\n')
+	if c.binary() {
+		out = fmt.Appendf(out, "GIT binary patch\nliteral %d\n", len(c.new.data))
+		return append(appendBinary(out, c.new.data), '\n'), nil
+	}
+	if err := c.checkTextSize(); err != nil {
 		return nil, err
 	}
-	fmt.Fprintf(&out, "index %s..%s", hashOf(c.old), hashOf(c.new))
-	if !newFile && !deleted && !modeChanged {
-		fmt.Fprintf(&out, " %06o", c.new.mode)
-	}
-	out.WriteByte('\n')
-	var from, to string
-	switch {
-	case newFile:
-		from, to = "/dev/null", "b/"+c.path
-	case deleted:
-		from, to = "a/"+c.path, "/dev/null"
-	default:
-		from, to = "a/"+c.path, "b/"+c.path
-	}
-	out.Write(textdiff.Unified(c.old.data, c.new.data, textdiff.UnifiedHeader(from, to)))
-	return out.Bytes(), nil
+	return textdiff.AppendUnified(out, c.old.data, c.new.data, textdiff.UnifiedHeader(a, b)), nil
 }
 
-func buildBinaryChange(c change) ([]byte, error) {
-	var out bytes.Buffer
-	fmt.Fprintf(&out, "diff --git %s %s\n", gitPath("a/"+c.path), gitPath("b/"+c.path))
-	newFile := !c.old.exists
-	deleted := !c.new.exists
-	modeChanged := c.old.exists && c.new.exists && c.old.mode != c.new.mode
-	switch {
-	case newFile:
-		fmt.Fprintf(&out, "new file mode %06o\n", c.new.mode)
-	case deleted:
-		fmt.Fprintf(&out, "deleted file mode %06o\n", c.old.mode)
-	case modeChanged:
-		fmt.Fprintf(&out, "old mode %06o\nnew mode %06o\n", c.old.mode, c.new.mode)
-	}
-	fmt.Fprintf(&out, "index %s..%s", hashOf(c.old), hashOf(c.new))
-	if !newFile && !deleted && !modeChanged {
-		fmt.Fprintf(&out, " %06o", c.new.mode)
-	}
-	out.WriteByte('\n')
-	out.WriteString("GIT binary patch\n")
-	var data []byte
-	if !deleted {
-		data = c.new.data
-	}
-	fmt.Fprintf(&out, "literal %d\n", len(data))
-	enc, err := encodeBinary(data)
-	if err != nil {
-		return nil, err
-	}
-	out.Write(enc)
-	out.WriteByte('\n')
-	return out.Bytes(), nil
-}
-
-func checkTextSize(c change) error {
-	for _, e := range [...]treeEntry{c.old, c.new} {
-		if !e.exists {
-			continue
-		}
-		if len(e.data) > 32<<20 {
+func (c change) checkTextSize() error {
+	for _, s := range [...]side{c.old, c.new} {
+		if len(s.data) > 32<<20 {
 			return fmt.Errorf("%s: file is too large to diff", c.path)
 		}
-		if lineCount(e.data) > 200_000 {
+		if bytes.Count(s.data, []byte{'\n'}) > 200_000 {
 			return fmt.Errorf("%s: file has too many lines to diff", c.path)
 		}
 	}
 	return nil
 }
 
-func lineCount(data []byte) int {
-	if len(data) == 0 {
-		return 0
+func blobHash(s side) string {
+	if !s.exists {
+		return "0000000000000000000000000000000000000000"
 	}
-	n := bytes.Count(data, []byte{'\n'})
-	if data[len(data)-1] != '\n' {
-		n++
-	}
-	return n
-}
-
-func hashOf(e treeEntry) string {
-	if !e.exists {
-		return strings.Repeat("0", 40)
-	}
-	return blobHash(e.data)
-}
-
-func blobHash(data []byte) string {
 	h := sha1.New()
-	fmt.Fprintf(h, "blob %d\x00", len(data))
-	h.Write(data)
+	fmt.Fprintf(h, "blob %d\x00", len(s.data))
+	h.Write(s.data)
 	return hex.EncodeToString(h.Sum(nil))
 }
 
 func gitPath(p string) string {
-	for i := 0; i < len(p); i++ {
+	for i := range len(p) {
 		if c := p[i]; c < 0x20 || c == '"' || c == '\\' || c == 0x7f {
 			return quoteGitPath(p)
 		}
@@ -327,22 +286,18 @@ func gitPath(p string) string {
 }
 
 func quoteGitPath(p string) string {
-	var b strings.Builder
-	b.WriteByte('"')
-	for i := 0; i < len(p); i++ {
+	b := []byte{'"'}
+	for i := range len(p) {
 		switch c := p[i]; {
 		case c == '"' || c == '\\':
-			b.WriteByte('\\')
-			b.WriteByte(c)
+			b = append(b, '\\', c)
 		case c >= '\a' && c <= '\r':
-			b.WriteByte('\\')
-			b.WriteByte("abtnvfr"[c-'\a'])
+			b = append(b, '\\', "abtnvfr"[c-'\a'])
 		case c < 0x20 || c == 0x7f:
-			fmt.Fprintf(&b, "\\%03o", c)
+			b = fmt.Appendf(b, "\\%03o", c)
 		default:
-			b.WriteByte(c)
+			b = append(b, c)
 		}
 	}
-	b.WriteByte('"')
-	return b.String()
+	return string(append(b, '"'))
 }
