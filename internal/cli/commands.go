@@ -200,7 +200,7 @@ func (c *InstallCmd) Run(ctx context.Context, cli *CLI) error {
 	if err != nil {
 		return err
 	}
-	specs, err := manifestSpecs(p, nil, false)
+	specs, err := manifestSpecs(p, nil)
 	if err != nil {
 		return err
 	}
@@ -273,30 +273,35 @@ func (c *UpdateCmd) Run(ctx context.Context, cli *CLI) error {
 			if err != nil {
 				return err
 			}
-			if latest || c.Latest {
-				moveRel(p, key, &sp)
-			}
 			specs = append(specs, sp)
 		}
+		if latest || c.Latest {
+			if err := applyLatest(ctx, cli, p, specs, branchLister(reg), rep); err != nil {
+				return err
+			}
+		}
 	} else {
-		specs, err = manifestSpecs(p, c.Names, c.Latest)
+		specs, err = manifestSpecs(p, c.Names)
 		if err != nil {
 			return err
 		}
 		if len(specs) == 0 {
 			return userErr("no packages to update")
 		}
-		if !c.Latest {
+		move := c.Latest
+		if !move {
 			if lag := laggingRelPins(p, specs); len(lag) > 0 {
 				title := fmt.Sprintf("%d package(s) pinned to an older REL (%s); move pins to %s?", len(lag), strings.Join(lag, ", "), p.Rel)
 				if asker(cli, rep)(title) {
-					specs, err = manifestSpecs(p, c.Names, true)
-					if err != nil {
-						return err
-					}
+					move = true
 				} else {
 					rep.Info("REL pins have been kept! run phuo update --latest to move them to %s", p.Rel)
 				}
+			}
+		}
+		if move {
+			if err := applyLatest(ctx, cli, p, specs, branchLister(reg), rep); err != nil {
+				return err
 			}
 		}
 	}

@@ -16,7 +16,7 @@ import (
 
 func pickOne(title string, opts []huh.Option[string]) (string, error) {
 	var out string
-	err := abort(form(huh.NewSelect[string]().Title(title).Options(opts...).Value(&out)))
+	err := abort(form(huh.NewSelect[string]().Title(title).Options(opts...).Filtering(true).Value(&out)))
 	return out, err
 }
 

@@ -231,6 +231,29 @@ func cloneSHA(ctx context.Context, u, dest string, h plumbing.Hash, depth int, o
 	return repo, nil
 }
 
+func ListHeads(ctx context.Context, rawurl string) (map[string]string, string, error) {
+	u, opts, err := endpoint(rawurl)
+	if err != nil {
+		return nil, "", err
+	}
+	remote := git.NewRemote(memory.NewStorage(), &config.RemoteConfig{Name: "origin", URLs: []string{u}})
+	refs, err := remote.ListContext(ctx, &git.ListOptions{ClientOptions: opts})
+	if err != nil {
+		return nil, "", err
+	}
+	heads := map[string]string{}
+	def := ""
+	for _, r := range refs {
+		if r.Name() == plumbing.HEAD && r.Type() == plumbing.SymbolicReference {
+			def = r.Target().Short()
+		}
+		if r.Name().IsBranch() {
+			heads[r.Name().Short()] = r.Hash().String()
+		}
+	}
+	return heads, def, nil
+}
+
 func LsRemote(ctx context.Context, rawurl, ref string) (string, string, error) {
 	u, opts, err := endpoint(rawurl)
 	if err != nil {

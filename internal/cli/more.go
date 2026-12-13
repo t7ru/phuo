@@ -548,6 +548,7 @@ func (c *InfoCmd) Run(ctx context.Context, cli *CLI) error {
 		SHA            string            `json:"sha,omitzero"`
 		Latest         string            `json:"latest,omitzero"`
 		Ref            string            `json:"ref,omitzero"`
+		DefaultBranch  string            `json:"defaultBranch,omitzero"`
 		Refs           map[string]string `json:"refs"`
 	}
 	infoField := func(out infoOut, field string) (any, error) {
@@ -603,6 +604,8 @@ func (c *InfoCmd) Run(ctx context.Context, cli *CLI) error {
 			return out.Latest, nil
 		case "ref":
 			return out.Ref, nil
+		case "defaultbranch":
+			return out.DefaultBranch, nil
 		case "requires":
 			req := out.Requires
 			if req == nil {
@@ -713,11 +716,24 @@ func (c *InfoCmd) Run(ctx context.Context, cli *CLI) error {
 				out.Latest = tip
 			}
 		}
+		fieldHead, _, _ := strings.Cut(c.Field, ".")
+		if sp, err := specForKey(p, key); err == nil && sp.Kind != spec.Registry && !cli.Offline &&
+			(c.Field == "" || strings.EqualFold(fieldHead, "refs") || strings.EqualFold(fieldHead, "defaultbranch")) {
+			heads, def, err := branchLister(reg).Heads(ctx, sp)
+			if err != nil {
+				rep.Warn("%s: cannot list branches: %s", sp.Name, firstLine(err.Error()))
+			} else {
+				out.DefaultBranch = def
+				for branch, sha := range heads {
+					out.Refs[branch] = shortSHA(sha)
+				}
+			}
+		}
 	}
 	for ref, url := range br.Refs {
 		out.Refs[ref] = source.ArchiveSHA(url)
 	}
-	refs := slices.Sorted(maps.Keys(br.Refs))
+	refs := slices.Sorted(maps.Keys(out.Refs))
 	if c.Field != "" {
 		v, err := infoField(out, c.Field)
 		if err != nil {
@@ -758,6 +774,7 @@ func (c *InfoCmd) Run(ctx context.Context, cli *CLI) error {
 		{"maintainer", out.Maintainer},
 		{"license", out.License},
 		{"version", out.Version},
+		{"default branch", out.DefaultBranch},
 	} {
 		if f.value != "" {
 			rep.Info("%s: %s", f.label, f.value)
@@ -1053,7 +1070,11 @@ func registryClient(cli *CLI, p *project.Project) *registry.Client {
 	}
 }
 
-func manifestSpecs(p *project.Project, patterns []string, latest bool) ([]spec.Spec, error) {
+func branchLister(reg *registry.Client) *source.BranchLister {
+	return source.NewBranchLister(cmp.Or(reg.HTTP, fetch.Client()))
+}
+
+func manifestSpecs(p *project.Project, patterns []string) ([]spec.Spec, error) {
 	var specs []spec.Spec
 	add := func(name, val string, skin bool) error {
 		if !nameMatches(name, patterns) {
@@ -1066,13 +1087,6 @@ func manifestSpecs(p *project.Project, patterns []string, latest bool) ([]spec.S
 		sp.Name = name
 		if skin {
 			sp.Skin = true
-		}
-		if latest {
-			key := "extensions/" + name
-			if skin {
-				key = "skins/" + name
-			}
-			moveRel(p, key, &sp)
 		}
 		specs = append(specs, sp)
 		return nil

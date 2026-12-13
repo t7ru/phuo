@@ -129,7 +129,7 @@ func (c *RevertCmd) Run(ctx context.Context, cli *CLI) error {
 			}
 		}
 		p.SetState(m, l)
-		specs, err = manifestSpecs(p, nil, false)
+		specs, err = manifestSpecs(p, nil)
 		if err != nil {
 			return err
 		}
