@@ -1090,11 +1090,43 @@ func manifestSpecs(p *project.Project, patterns []string, latest bool) ([]spec.S
 	return specs, nil
 }
 
-// drop a lagging REL pin so the spec re-resolves to p.Rel
-func moveRel(p *project.Project, key string, sp *spec.Spec) {
-	if lp, ok := p.Lock.Packages[key]; ok && sp.Kind == spec.Registry && strings.HasPrefix(lp.Ref, "REL") && relOlderThan(lp.Ref, p.Rel) {
-		sp.Ref = ""
+// git pins resolve Ref literally
+// thus they need the new branch name
+func moveRel(p *project.Project, key string, sp *spec.Spec) bool {
+	lp, ok := p.Lock.Packages[key]
+	if !ok || !relOlderThan(lp.Ref, p.Rel) {
+		return false
 	}
+	switch sp.Kind {
+	case spec.Registry:
+		if sp.Ref == "" && sp.SHA == "" {
+			return false
+		}
+		sp.Ref, sp.SHA = "", ""
+		return true
+	case spec.Git, spec.GitHub, spec.GitLab:
+		if !relOlderThan(sp.Ref, p.Rel) {
+			return false
+		}
+		sp.Ref = p.Rel
+		return true
+	}
+	return false
+}
+
+func laggingRelPins(p *project.Project, specs []spec.Spec) []string {
+	var lag []string
+	for _, sp := range specs {
+		key := "extensions/" + sp.Name
+		if sp.Skin {
+			key = "skins/" + sp.Name
+		}
+		if moveRel(p, key, &sp) {
+			lag = append(lag, sp.Name)
+		}
+	}
+	slices.Sort(lag)
+	return lag
 }
 
 func nameMatches(name string, patterns []string) bool {

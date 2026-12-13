@@ -286,6 +286,19 @@ func (c *UpdateCmd) Run(ctx context.Context, cli *CLI) error {
 		if len(specs) == 0 {
 			return userErr("no packages to update")
 		}
+		if !c.Latest {
+			if lag := laggingRelPins(p, specs); len(lag) > 0 {
+				title := fmt.Sprintf("%d package(s) pinned to an older REL (%s); move pins to %s?", len(lag), strings.Join(lag, ", "), p.Rel)
+				if asker(cli, rep)(title) {
+					specs, err = manifestSpecs(p, c.Names, true)
+					if err != nil {
+						return err
+					}
+				} else {
+					rep.Info("REL pins have been kept! run phuo update --latest to move them to %s", p.Rel)
+				}
+			}
+		}
 	}
 	pl, err := installer.NewPlan(p, specs, nil, installer.Options{
 		DryRun: c.DryRun, Update: true, L10n: c.L10n, UpdateDB: c.UpdateDB, SkipExternal: c.SkipExternal,
