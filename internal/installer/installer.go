@@ -1540,7 +1540,7 @@ func (pl *Plan) runComposer(ctx context.Context, reporter *ui.Reporter, cplan co
 		return nil
 	}
 	var buf bytes.Buffer
-	err := composer.Apply(ctx, pl.p.Root, bin, cplan, &buf)
+	updated, err := composer.Apply(ctx, pl.p.Root, bin, cplan, &buf)
 	if err != nil {
 		line := lastLine(buf.String())
 		if line != "" {
@@ -1548,7 +1548,11 @@ func (pl *Plan) runComposer(ctx context.Context, reporter *ui.Reporter, cplan co
 		}
 		return err
 	}
-	reporter.Step("composer: updated")
+	if updated {
+		reporter.Step("composer: updated")
+	} else {
+		reporter.Step("composer: nothing to do")
+	}
 	return nil
 }
 

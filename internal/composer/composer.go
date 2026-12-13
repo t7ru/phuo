@@ -85,7 +85,7 @@ func RootStale(root string) bool {
 	return err != nil || !inst.ModTime().After(local.ModTime())
 }
 
-func Apply(ctx context.Context, root, bin string, p Plan, out io.Writer) error {
+func Apply(ctx context.Context, root, bin string, p Plan, out io.Writer) (bool, error) {
 	if bin == "" {
 		bin = "composer"
 	}
@@ -94,11 +94,11 @@ func Apply(ctx context.Context, root, bin string, p Plan, out io.Writer) error {
 		path := filepath.Join(root, "composer.local.json")
 		doc, err := readLocal(path)
 		if err != nil {
-			return err
+			return false, err
 		}
 		include, err := getInclude(doc)
 		if err != nil {
-			return err
+			return false, err
 		}
 		orig := slices.Clone(include)
 		include = applyIncludes(include, p.Include, p.Exclude)
@@ -107,11 +107,22 @@ func Apply(ctx context.Context, root, bin string, p Plan, out io.Writer) error {
 		if changed {
 			setInclude(doc, include)
 			if err := writeJSON(path, doc); err != nil {
-				return err
+				return false, err
 			}
 		}
 	}
+	if !needUpdate {
+		// mtimes cannot see a core upgrade swapping composer.json under an old lock
+		needUpdate = lockStale(ctx, bin, root)
+	}
 	return runPlan(ctx, root, bin, p, out, needUpdate)
+}
+
+func lockStale(ctx context.Context, bin, root string) bool {
+	if _, err := exec.LookPath(bin); err != nil {
+		return false
+	}
+	return runComposer(ctx, bin, root, []string{"validate", "--no-check-all", "--no-check-publish"}, io.Discard) != nil
 }
 
 func updateArgs(pins []string) []string {
@@ -122,9 +133,9 @@ func updateArgs(pins []string) []string {
 	return args
 }
 
-func runPlan(ctx context.Context, root, bin string, p Plan, out io.Writer, needUpdate bool) error {
+func runPlan(ctx context.Context, root, bin string, p Plan, out io.Writer, needUpdate bool) (bool, error) {
 	if !needUpdate && len(p.InstallIn) == 0 {
-		return nil
+		return false, nil
 	}
 
 	if _, err := exec.LookPath(bin); err != nil {
@@ -143,21 +154,21 @@ func runPlan(ctx context.Context, root, bin string, p Plan, out io.Writer, needU
 				cmds = append(cmds, "cd \""+dir+"\" && \""+bin+"\" "+strings.Join(args, " "))
 			}
 		}
-		return fmt.Errorf("%s not found; run: %s", bin, strings.Join(cmds, "; "))
+		return false, fmt.Errorf("%s not found; run: %s", bin, strings.Join(cmds, "; "))
 	}
 
 	if needUpdate {
 		if err := runComposer(ctx, bin, root, []string{"update", "--no-dev"}, out); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if len(p.InstallIn) > 0 {
 		pins, err := CorePins(root)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if len(pins) == 0 {
-			return fmt.Errorf("composer: no core packages in %s; run composer install at the wiki root first", filepath.Join(root, "vendor", "composer", "installed.json"))
+			return false, fmt.Errorf("composer: no core packages in %s; run composer install at the wiki root first", filepath.Join(root, "vendor", "composer", "installed.json"))
 		}
 		args := updateArgs(pins)
 		for _, d := range p.InstallIn {
@@ -170,11 +181,11 @@ func runPlan(ctx context.Context, root, bin string, p Plan, out io.Writer, needU
 				if rerr != nil {
 					rel = dir
 				}
-				return fmt.Errorf("%s: composer update failed: %w; undo this run with: phuo revert", filepath.ToSlash(rel), err)
+				return false, fmt.Errorf("%s: composer update failed: %w; undo this run with: phuo revert", filepath.ToSlash(rel), err)
 			}
 		}
 	}
-	return nil
+	return needUpdate || len(p.InstallIn) > 0, nil
 }
 
 func Align(ctx context.Context, bin, root string, dirs []string, out io.Writer) ([]string, error) {
