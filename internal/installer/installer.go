@@ -869,7 +869,10 @@ func (pl *Plan) prepareItem(ctx context.Context, it *workItem, resolver source.R
 	it.res = res
 	if res.Type == "" {
 		res.Type = "extensions"
-		it.res.Type = "extensions"
+		if it.spec.Skin {
+			res.Type = "skins"
+		}
+		it.res.Type = res.Type
 	}
 	it.key = res.Type + "/" + res.Name
 	if lp2, ok := pl.p.Lock.Packages[it.key]; ok {
