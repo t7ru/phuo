@@ -4,20 +4,26 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sync"
 
-	"github.com/charmbracelet/huh"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/huh/v2"
+	"charm.land/lipgloss/v2"
 	"golang.org/x/term"
 
 	"github.com/t7ru/phuo/internal/ui"
 )
 
-var theme = buildTheme()
-
-func buildTheme() *huh.Theme {
-	t := huh.ThemeCharm()
+var theme = sync.OnceValue(func() *huh.Styles {
+	isDark := lipgloss.HasDarkBackground(os.Stdin, os.Stderr)
+	t := huh.ThemeCharm(isDark)
+	ld := lipgloss.LightDark(isDark)
+	fg := ld(lipgloss.Color("235"), lipgloss.Color("252"))
+	blurBg := ld(lipgloss.Color("252"), lipgloss.Color("237"))
 	c := lipgloss.Color(ui.Accent)
 	for _, f := range []*huh.FieldStyles{&t.Focused, &t.Blurred} {
+		f.Option = f.Option.Foreground(fg)
+		f.UnselectedOption = f.UnselectedOption.Foreground(fg)
+		f.BlurredButton = f.BlurredButton.Foreground(fg).Background(blurBg)
 		f.Title = f.Title.Foreground(c)
 		f.SelectSelector = f.SelectSelector.Foreground(c)
 		f.NextIndicator = f.NextIndicator.Foreground(c)
@@ -28,11 +34,12 @@ func buildTheme() *huh.Theme {
 		f.Next = f.FocusedButton
 	}
 	return t
-}
+})
 
 // matching huh.Run
 func form(fields ...huh.Field) error {
-	f := huh.NewForm(huh.NewGroup(fields...)).WithTheme(theme)
+	t := theme()
+	f := huh.NewForm(huh.NewGroup(fields...)).WithTheme(huh.ThemeFunc(func(bool) *huh.Styles { return t }))
 	if len(fields) == 1 {
 		f = f.WithShowHelp(false)
 	}

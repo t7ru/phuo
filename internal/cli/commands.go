@@ -12,7 +12,7 @@ import (
 
 	json "encoding/json/v2"
 
-	"github.com/charmbracelet/huh"
+	"charm.land/huh/v2"
 	"golang.org/x/term"
 
 	"github.com/t7ru/phuo/internal/fetch"

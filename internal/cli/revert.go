@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/charmbracelet/huh"
+	"charm.land/huh/v2"
 
 	"github.com/t7ru/phuo/internal/installer"
 	"github.com/t7ru/phuo/internal/project"

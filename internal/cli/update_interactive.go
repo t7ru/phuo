@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/charmbracelet/huh"
+	"charm.land/huh/v2"
 
 	"github.com/t7ru/phuo/internal/project"
 	"github.com/t7ru/phuo/internal/spec"
