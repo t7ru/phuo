@@ -77,14 +77,16 @@ func (m *archiveMaterializer) prepare(ctx context.Context, res source.Resolved, 
 	used := res.Archive
 	if !pkg.fallback {
 		raw, dlErr = extractPackage(ctx, used, tmp, cacheDir)
-		var transferErr *transfer
-		if dlErr != nil && alternate != "" && ctx.Err() == nil && errors.As(dlErr, &transferErr) {
-			pkg.fallback = true
-			var he *fetch.HTTPError
-			if u != nil && !errors.Is(dlErr, fetch.ErrOffline) &&
-				(!errors.As(dlErr, &he) || he.Status == http.StatusTooManyRequests || he.Status >= 500) {
-				if _, seen := m.down.LoadOrStore(u.Host, struct{}{}); !seen {
-					pkg.hostWarn = fmt.Sprintf("%s is unreachable; phuo will try git archives", u.Host)
+		if dlErr != nil && alternate != "" && ctx.Err() == nil {
+			if _, ok := errors.AsType[*transfer](dlErr); ok {
+				pkg.fallback = true
+				if u != nil && !errors.Is(dlErr, fetch.ErrOffline) {
+					he, httpErr := errors.AsType[*fetch.HTTPError](dlErr)
+					if !httpErr || he.Status == http.StatusTooManyRequests || he.Status >= 500 {
+						if _, seen := m.down.LoadOrStore(u.Host, struct{}{}); !seen {
+							pkg.hostWarn = fmt.Sprintf("%s is unreachable; phuo will try git archives", u.Host)
+						}
+					}
 				}
 			}
 		}

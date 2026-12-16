@@ -141,7 +141,7 @@ func InstalledNames(a complete.Args) []string {
 
 func completionCwd(a complete.Args) string {
 	words := a.Completed
-	for i := 0; i < len(words); i++ {
+	for i := range words {
 		if rest, ok := strings.CutPrefix(words[i], "--cwd="); ok && rest != "" {
 			return rest
 		}

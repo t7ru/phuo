@@ -105,8 +105,10 @@ func Gitlink(ctx context.Context, src, sha, name, cacheDir string) (string, erro
 }
 
 func SubmoduleSource(parent, raw string) (string, error) {
-	if host, repo, ok := strings.Cut(strings.TrimPrefix(raw, "git@"), ":"); ok && strings.HasPrefix(raw, "git@") {
-		raw = "ssh://" + host + "/" + repo
+	if rest, ok := strings.CutPrefix(raw, "git@"); ok {
+		if host, repo, ok := strings.Cut(rest, ":"); ok {
+			raw = "ssh://" + host + "/" + repo
+		}
 	}
 	u, err := url.Parse(raw)
 	if err != nil {

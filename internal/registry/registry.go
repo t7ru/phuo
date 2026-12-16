@@ -299,8 +299,7 @@ func (c *Client) Policies(ctx context.Context, exts, skins []string) (map[string
 	var mu sync.Mutex
 	g, ctx := errgroup.WithContext(ctx)
 	g.SetLimit(4)
-	for i := 0; i < len(miss); i += 50 {
-		chunk := miss[i:min(i+50, len(miss))]
+	for chunk := range slices.Chunk(miss, 50) {
 		g.Go(func() error {
 			titles := make([]string, len(chunk))
 			for j, w := range chunk {
