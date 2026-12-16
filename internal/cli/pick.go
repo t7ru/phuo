@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"charm.land/huh/v2"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/t7ru/phuo/internal/project"
 	"github.com/t7ru/phuo/internal/registry"
@@ -77,29 +78,52 @@ func pickAdd(ctx context.Context, cli *CLI, p *project.Project) ([]spec.Spec, er
 	if err := abort(form(search)); err != nil {
 		return nil, err
 	}
-	hits, err := reg.Search(ctx, q)
+	q = strings.TrimSpace(q)
+	if q == "" {
+		return nil, userErr("search query is empty")
+	}
+	var (
+		cands []addCandidate
+		err   error
+	)
+	if isForgeQuery(q) {
+		if cli.Offline {
+			return nil, userErr("offline: cannot search GitHub or GitLab")
+		}
+		cands, err = forgeSearch(ctx, reg.HTTP, q)
+	} else {
+		var hits []registry.SearchHit
+		hits, err = reg.Search(ctx, q)
+		if err == nil {
+			hits = slices.DeleteFunc(hits, func(h registry.SearchHit) bool { return !h.Installable })
+			for _, h := range hits {
+				cands = append(cands, addCandidate{
+					Spec: spec.Spec{Kind: spec.Registry, Name: h.Name, Skin: h.Skin},
+					Desc: h.Snippet,
+				})
+			}
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
-	hits = slices.DeleteFunc(hits, func(h registry.SearchHit) bool { return !h.Installable })
-	if len(hits) == 0 {
+	if len(cands) == 0 {
 		return nil, userErr(fmt.Sprintf("nothing installable matches %q", q))
 	}
-	opts := make([]huh.Option[string], 0, len(hits))
+	opts := make([]huh.Option[string], 0, len(cands))
+	bySpec := make(map[string]spec.Spec, len(cands))
 	width := ui.Width()
-	for _, h := range hits {
-		key := "extensions/" + h.Name
-		if h.Skin {
-			key = "skins/" + h.Name
-		}
-		label := h.Name
-		if h.Snippet != "" {
-			nameW := max(28, len(h.Name))
-			runes := []rune(h.Snippet)
+	for _, c := range cands {
+		key := c.Spec.String()
+		bySpec[key] = c.Spec
+		label := c.Spec.Name
+		if c.Desc != "" {
+			nameW := max(28, len(c.Spec.Name))
+			runes := []rune(c.Desc)
 			if limit := max(width-nameW-8, 16); len(runes) > limit {
 				runes = append(runes[:limit-1], '…')
 			}
-			label = fmt.Sprintf("%-*s %s", nameW, h.Name, string(runes))
+			label = fmt.Sprintf("%-*s %s", nameW, c.Spec.Name, string(runes))
 		}
 		opts = append(opts, huh.NewOption(label, key))
 	}
@@ -108,29 +132,63 @@ func pickAdd(ctx context.Context, cli *CLI, p *project.Project) ([]spec.Spec, er
 		return nil, err
 	}
 
+	selected := make([]spec.Spec, 0, len(keys))
 	var exts, skins []string
 	for _, key := range keys {
-		if keyType(key) == "skins" {
-			skins = append(skins, keyName(key))
+		sp := bySpec[key]
+		selected = append(selected, sp)
+		if sp.Kind != spec.Registry {
+			continue
+		}
+		if sp.Skin {
+			skins = append(skins, sp.Name)
 		} else {
-			exts = append(exts, keyName(key))
+			exts = append(exts, sp.Name)
 		}
 	}
-	branches, skinBranches, err := reg.Branches(ctx, exts, skins)
-	if err != nil {
+	var branches, skinBranches map[string]registry.Branches
+	heads := make([]map[string]string, len(selected))
+	lister := branchLister(reg)
+	var g errgroup.Group
+	g.SetLimit(4)
+	if len(exts)+len(skins) > 0 {
+		g.Go(func() error {
+			var err error
+			branches, skinBranches, err = reg.Branches(ctx, exts, skins)
+			return err
+		})
+	}
+	for i, sp := range selected {
+		if sp.Kind == spec.Registry {
+			continue
+		}
+		g.Go(func() error {
+			h, _, err := lister.Heads(ctx, sp)
+			if err != nil {
+				return err
+			}
+			heads[i] = h
+			return nil
+		})
+	}
+	if err := g.Wait(); err != nil {
 		return nil, err
 	}
-	refs := make([]string, len(keys))
-	fields := make([]huh.Field, 0, len(keys))
-	for i, key := range keys {
-		b := branches[keyName(key)]
-		if keyType(key) == "skins" {
-			b = skinBranches[keyName(key)]
-		}
+	refs := make([]string, len(selected))
+	fields := make([]huh.Field, 0, len(selected))
+	for i, sp := range selected {
 		refs[i] = "*"
+		label, gitRefs := "* (default branch)", heads[i]
+		if sp.Kind == spec.Registry {
+			label = "* (follow policy)"
+			gitRefs = branches[sp.Name].Refs
+			if sp.Skin {
+				gitRefs = skinBranches[sp.Name].Refs
+			}
+		}
 		fields = append(fields, huh.NewSelect[string]().
-			Title("Ref for "+keyName(key)).
-			Options(refOptions(b)...).
+			Title("Ref for "+sp.Name).
+			Options(refOptions(label, gitRefs)...).
 			Value(&refs[i]))
 	}
 	if err := abort(form(fields...)); err != nil {
@@ -138,16 +196,15 @@ func pickAdd(ctx context.Context, cli *CLI, p *project.Project) ([]spec.Spec, er
 	}
 	yes := false
 	if err := abort(form(huh.NewConfirm().
-		Title(fmt.Sprintf("Install %d packages?", len(keys))).
+		Title(fmt.Sprintf("Install %d packages?", len(selected))).
 		Value(&yes))); err != nil {
 		return nil, err
 	}
 	if !yes {
 		return nil, nil
 	}
-	specs := make([]spec.Spec, 0, len(keys))
-	for i, key := range keys {
-		sp := spec.Spec{Kind: spec.Registry, Name: keyName(key), Skin: keyType(key) == "skins"}
+	specs := make([]spec.Spec, 0, len(selected))
+	for i, sp := range selected {
 		if refs[i] != "*" {
 			sp.Ref = refs[i]
 		}
@@ -156,9 +213,9 @@ func pickAdd(ctx context.Context, cli *CLI, p *project.Project) ([]spec.Spec, er
 	return specs, nil
 }
 
-func refOptions(b registry.Branches) []huh.Option[string] {
-	opts := []huh.Option[string]{huh.NewOption("* (follow policy)", "*")}
-	for _, r := range slices.Sorted(maps.Keys(b.Refs)) {
+func refOptions(label string, refs map[string]string) []huh.Option[string] {
+	opts := []huh.Option[string]{huh.NewOption(label, "*")}
+	for _, r := range slices.Sorted(maps.Keys(refs)) {
 		if r = strings.TrimSpace(r); r != "" {
 			opts = append(opts, huh.NewOption(r, r))
 		}

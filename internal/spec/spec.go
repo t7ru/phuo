@@ -192,6 +192,39 @@ func isPinSHA(s string) bool {
 	return true
 }
 
+var repoPrefixes = []struct {
+	prefix string
+	skin   bool
+}{
+	{"mediawiki-extensions-", false},
+	{"mediawiki-extension-", false},
+	{"mediawiki-skins-", true},
+}
+
+func SplitRepoPrefix(repo string) (name string, skin, ok bool) {
+	for _, p := range repoPrefixes {
+		if name, ok = strings.CutPrefix(repo, p.prefix); ok {
+			return name, p.skin, true
+		}
+	}
+	return "", false, false
+}
+
+func RepoPrefixes(skin bool) []string {
+	out := make([]string, 0, len(repoPrefixes))
+	for _, p := range repoPrefixes {
+		if p.skin == skin {
+			out = append(out, p.prefix)
+		}
+	}
+	for _, p := range repoPrefixes {
+		if p.skin != skin {
+			out = append(out, p.prefix)
+		}
+	}
+	return out
+}
+
 func deriveName(repo string) string {
 	s, _, _ := strings.Cut(strings.TrimPrefix(repo, "git+"), "?")
 	s = strings.TrimSuffix(s, "/")
@@ -199,10 +232,8 @@ func deriveName(repo string) string {
 		s = s[i+1:]
 	}
 	s = strings.TrimSuffix(s, ".git")
-	for _, p := range []string{"mediawiki-extensions-", "mediawiki-skins-", "mediawiki-extension-"} {
-		if rest, ok := strings.CutPrefix(s, p); ok {
-			return rest
-		}
+	if name, _, ok := SplitRepoPrefix(s); ok {
+		return name
 	}
 	return s
 }

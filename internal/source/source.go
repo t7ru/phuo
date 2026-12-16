@@ -478,11 +478,6 @@ func (r *resolver) resolveGitLab(ctx context.Context, s spec.Spec, opts ResolveO
 	return out, nil
 }
 
-var (
-	extPrefixes  = []string{"mediawiki-extensions-", "mediawiki-extension-", "mediawiki-skins-"}
-	skinPrefixes = []string{"mediawiki-skins-", "mediawiki-extensions-", "mediawiki-extension-"}
-)
-
 func (r *resolver) resolveRepo(ctx context.Context, s spec.Spec, opts ResolveOpts, remote func(string) string) (spec.Spec, string, string, error) {
 	ref, sha, err := r.resolveHostRef(ctx, remote(s.Repo), s.Ref)
 	if err == nil || !errors.Is(err, gitproto.ErrNotFound) || mwPrefixed(s.Repo) {
@@ -493,11 +488,7 @@ func (r *resolver) resolveRepo(ctx context.Context, s spec.Spec, opts ResolveOpt
 		return s, "", "", err
 	}
 	miss := err
-	prefs := extPrefixes
-	if opts.Skin || s.Skin {
-		prefs = skinPrefixes
-	}
-	for _, p := range prefs {
+	for _, p := range spec.RepoPrefixes(opts.Skin || s.Skin) {
 		repo := owner + "/" + p + name
 		ref, sha, err = r.resolveHostRef(ctx, remote(repo), s.Ref)
 		if err == nil {
@@ -523,12 +514,8 @@ func mwPrefixed(repo string) bool {
 	if !ok {
 		name = repo
 	}
-	for _, p := range extPrefixes {
-		if strings.HasPrefix(name, p) {
-			return true
-		}
-	}
-	return false
+	_, _, ok = spec.SplitRepoPrefix(name)
+	return ok
 }
 
 func (r *resolver) resolveGit(ctx context.Context, s spec.Spec) (Resolved, error) {
