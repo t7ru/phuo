@@ -38,7 +38,9 @@ func pickOutdated(cli *CLI, rows []outdatedRow, rel string) ([]string, bool, err
 	for _, k := range selected {
 		if lags[k] {
 			latest := false
-			err := abort(form(huh.NewConfirm().Title(fmt.Sprintf("Move REL pins to %s?", rel)).Value(&latest)))
+			err := abort(form(huh.NewConfirm().
+				Title(fmt.Sprintf("Move REL pins to %s?", rel)).
+				Value(&latest)))
 			return selected, latest, err
 		}
 	}
@@ -82,8 +84,7 @@ func applyLatest(ctx context.Context, cli *CLI, p *project.Project, specs []spec
 			rep.Warn("%s: no %s branch (branches: %s); keeping %s", sp.Name, p.Rel, strings.Join(heads, ", "), sp.Ref)
 			continue
 		}
-		rep.Info("%s (%s): no %s branch found! please choose a ref:", sp.Name, sp.Repo, p.Rel)
-		choice, err := pickOne(fmt.Sprintf("%s has no %s branch — choose a ref", sp.Name, p.Rel), branchOptions(heads, def, sp.Ref))
+		choice, err := pickOne(fmt.Sprintf("%s has no %s branch; choose a ref", sp.Name, p.Rel), branchOptions(heads, def, sp.Ref))
 		if err != nil {
 			return err
 		}

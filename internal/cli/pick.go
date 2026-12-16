@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -12,17 +13,38 @@ import (
 	"github.com/t7ru/phuo/internal/project"
 	"github.com/t7ru/phuo/internal/registry"
 	"github.com/t7ru/phuo/internal/spec"
+	"github.com/t7ru/phuo/internal/ui"
 )
+
+const pickerRows = 12
 
 func pickOne(title string, opts []huh.Option[string]) (string, error) {
 	var out string
-	err := abort(form(huh.NewSelect[string]().Title(title).Options(opts...).Filtering(true).Value(&out)))
-	return out, err
+	s := huh.NewSelect[string]().
+		Title(title).
+		Options(opts...).
+		Value(&out)
+	if len(opts) > pickerRows {
+		s.Height(pickerRows + 1)
+	}
+	return out, abort(form(s))
 }
 
 func pickMany(title string, opts []huh.Option[string]) ([]string, error) {
 	var out []string
-	if err := abort(form(huh.NewMultiSelect[string]().Title(title).Options(opts...).Filtering(true).Value(&out))); err != nil {
+	m := huh.NewMultiSelect[string]().
+		Title(title).
+		Description("[space] - select; [enter] - confirm").
+		Options(opts...).
+		Height(min(len(opts), pickerRows) + 2).
+		Validate(func(selected []string) error {
+			if len(selected) == 0 {
+				return errors.New("none selected!")
+			}
+			return nil
+		}).
+		Value(&out)
+	if err := abort(form(m)); err != nil {
 		return nil, err
 	}
 	slices.Sort(out)
@@ -47,7 +69,11 @@ func installedOpts(p *project.Project, keep func(key string) bool) []huh.Option[
 func pickAdd(ctx context.Context, cli *CLI, p *project.Project) ([]spec.Spec, error) {
 	reg := registryClient(cli, p)
 	var q string
-	search := huh.NewInput().Title("Search extensions and skins").Validate(huh.ValidateNotEmpty()).Value(&q)
+	search := huh.NewInput().
+		Title("Search extensions and skins").
+		Placeholder("e.g. AntiSpoof, Liberty, ProtectSite").
+		Validate(huh.ValidateNotEmpty()).
+		Value(&q)
 	if err := abort(form(search)); err != nil {
 		return nil, err
 	}
@@ -60,12 +86,22 @@ func pickAdd(ctx context.Context, cli *CLI, p *project.Project) ([]spec.Spec, er
 		return nil, userErr(fmt.Sprintf("nothing installable matches %q", q))
 	}
 	opts := make([]huh.Option[string], 0, len(hits))
+	width := ui.Width()
 	for _, h := range hits {
 		key := "extensions/" + h.Name
 		if h.Skin {
 			key = "skins/" + h.Name
 		}
-		opts = append(opts, huh.NewOption(fmt.Sprintf("%-28s %s", h.Name, h.Snippet), key))
+		label := h.Name
+		if h.Snippet != "" {
+			nameW := max(28, len(h.Name))
+			runes := []rune(h.Snippet)
+			if limit := max(width-nameW-8, 16); len(runes) > limit {
+				runes = append(runes[:limit-1], '…')
+			}
+			label = fmt.Sprintf("%-*s %s", nameW, h.Name, string(runes))
+		}
+		opts = append(opts, huh.NewOption(label, key))
 	}
 	keys, err := pickMany("Packages to add", opts)
 	if err != nil || len(keys) == 0 {
@@ -101,7 +137,9 @@ func pickAdd(ctx context.Context, cli *CLI, p *project.Project) ([]spec.Spec, er
 		return nil, err
 	}
 	yes := false
-	if err := abort(form(huh.NewConfirm().Title(fmt.Sprintf("Install %d packages?", len(keys))).Value(&yes))); err != nil {
+	if err := abort(form(huh.NewConfirm().
+		Title(fmt.Sprintf("Install %d packages?", len(keys))).
+		Value(&yes))); err != nil {
 		return nil, err
 	}
 	if !yes {

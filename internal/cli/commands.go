@@ -380,7 +380,6 @@ func (c *PruneCmd) Run(ctx context.Context, cli *CLI) error {
 		del := false
 		q := huh.NewConfirm().
 			Title(fmt.Sprintf("Delete %d unmanaged directories?", len(orphans))).
-			Affirmative("delete").Negative("keep").
 			Value(&del)
 		if err := abort(form(q)); err != nil {
 			return err
