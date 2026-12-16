@@ -27,8 +27,8 @@ func (pl *Plan) warnShadows(reporter *ui.Reporter, done []*workItem) {
 	if len(touched) == 0 {
 		return
 	}
-	dirs := make(map[string]string, len(pl.p.Lock.Packages))
-	for key := range pl.p.Lock.Packages {
+	dirs := make(map[string]string, len(touched))
+	for key := range touched {
 		dirs[key] = pl.destPath(key)
 	}
 	shadows, err := composer.DetectShadows(pl.p.Root, dirs)
@@ -37,9 +37,7 @@ func (pl *Plan) warnShadows(reporter *ui.Reporter, done []*workItem) {
 		return
 	}
 	for _, s := range shadows {
-		if slices.ContainsFunc(s.Copies, func(c composer.ShadowCopy) bool { return touched[c.Where] }) {
-			reporter.Warn("%s (%s)", s, s.Note())
-		}
+		reporter.Warn("%s (%s)", s, s.Note())
 	}
 }
 
