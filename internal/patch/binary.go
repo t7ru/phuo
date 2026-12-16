@@ -62,19 +62,25 @@ func appendBase85Line(dst, line []byte) ([]byte, error) {
 		return nil, fmt.Errorf("bad binary patch line length")
 	}
 	start := len(dst)
-	for g := 0; g < len(data); g += 5 {
-		var acc uint64
-		for _, c := range data[g : g+5] {
-			v := base85Index[c]
-			if v < 0 {
-				return nil, fmt.Errorf("bad base85 character %q", c)
+	for len(data) >= 5 {
+		v0 := base85Index[data[0]]
+		v1 := base85Index[data[1]]
+		v2 := base85Index[data[2]]
+		v3 := base85Index[data[3]]
+		v4 := base85Index[data[4]]
+		if v0|v1|v2|v3|v4 < 0 {
+			for _, c := range data[:5] {
+				if base85Index[c] < 0 {
+					return nil, fmt.Errorf("bad base85 character %q", c)
+				}
 			}
-			acc = acc*85 + uint64(v)
 		}
+		acc := ((((uint64(v0)*85+uint64(v1))*85+uint64(v2))*85+uint64(v3))*85 + uint64(v4))
 		if acc > 0xffffffff {
 			return nil, fmt.Errorf("bad base85 group")
 		}
 		dst = append(dst, byte(acc>>24), byte(acc>>16), byte(acc>>8), byte(acc))
+		data = data[5:]
 	}
 	return dst[:start+n], nil
 }

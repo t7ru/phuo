@@ -205,11 +205,19 @@ func modePerm(m os.FileMode) os.FileMode {
 	return 0o644
 }
 
-func parsePatch(data []byte) ([]*filePatch, error) {
-	var lines [][]byte
+func collectLines(data []byte) [][]byte {
+	if len(data) == 0 {
+		return nil
+	}
+	lines := make([][]byte, 0, bytes.Count(data, []byte{'\n'})+1)
 	for l := range bytes.Lines(data) {
 		lines = append(lines, l)
 	}
+	return lines
+}
+
+func parsePatch(data []byte) ([]*filePatch, error) {
+	lines := collectLines(data)
 	var fps []*filePatch
 	var cur *filePatch
 	header := func(l []byte) string { return string(bytes.TrimRight(l, "\r\n")) }
@@ -523,10 +531,7 @@ func safeRel(p string) (string, error) {
 }
 
 func applyHunks(content []byte, hunks []hunk) ([]byte, error) {
-	var src [][]byte
-	for l := range bytes.Lines(content) {
-		src = append(src, l)
-	}
+	src := collectLines(content)
 	out := make([]byte, 0, len(content))
 	// a line without a newline may only be the last one
 	put := func(ls ...[]byte) bool {

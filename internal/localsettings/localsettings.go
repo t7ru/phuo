@@ -103,11 +103,9 @@ func ScanBytes(b []byte) (File, error) {
 		if inside && off {
 			continue
 		}
-		for at < m[0] {
-			if b[at] == '\n' {
-				line++
-			}
-			at++
+		if at < m[0] {
+			line += bytes.Count(b[at:m[0]], []byte{'\n'})
+			at = m[0]
 		}
 		bit := outside
 		switch {
@@ -120,12 +118,12 @@ func ScanBytes(b []byte) (File, error) {
 		if b[m[2]]|0x20 == 's' {
 			typ = "skins/"
 		}
-		var lo, hi int
-		for _, i := range []int{4, 6, 8} {
-			if m[i] >= 0 {
-				lo, hi = m[i], m[i+1]
-				break
-			}
+		lo, hi := m[4], m[5]
+		if lo < 0 {
+			lo, hi = m[6], m[7]
+		}
+		if lo < 0 {
+			lo, hi = m[8], m[9]
 		}
 		for _, name := range loadNames(b, lo, hi, cm, !off) {
 			key := typ + name
@@ -166,11 +164,11 @@ func comments(b []byte) (r [][2]int, err error) {
 			if m == nil {
 				continue
 			}
-			end := regexp.MustCompile(`(?m)^[ \t]*` + string(b[i+m[2]:i+m[3]]) + `\b`).FindIndex(b[i+m[1]:])
-			if end == nil {
+			if end := heredocEnd(b[i+m[1]:], b[i+m[2]:i+m[3]]); end >= 0 {
+				i += m[1] + end - 1
+			} else {
 				return r, nil
 			}
-			i += m[1] + end[1] - 1
 		case c == '\'' || c == '"':
 			for i++; i < len(b) && b[i] != c; i++ {
 				if b[i] == '\\' {
@@ -193,6 +191,32 @@ func comments(b []byte) (r [][2]int, err error) {
 		}
 	}
 	return r, nil
+}
+
+func heredocEnd(s, ident []byte) int {
+	for base := 0; base < len(s); {
+		line := s[base:]
+		nl := bytes.IndexByte(line, '\n')
+		if nl >= 0 {
+			line = line[:nl]
+		}
+		p := 0
+		for p < len(line) && (line[p] == ' ' || line[p] == '\t') {
+			p++
+		}
+		if bytes.HasPrefix(line[p:], ident) && (p+len(ident) == len(line) || !isWordByte(line[p+len(ident)])) {
+			return base + p + len(ident)
+		}
+		if nl < 0 {
+			break
+		}
+		base += nl + 1
+	}
+	return -1
+}
+
+func isWordByte(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c == '_'
 }
 
 func Write(path string, want Loads) (changed bool, err error) {
@@ -297,19 +321,18 @@ func Drop(b []byte, keys []string) ([]byte, error) {
 		return nil, err
 	}
 	matches := loadRe.FindAllSubmatchIndex(b, -1)
-	for i := len(matches) - 1; i >= 0; i-- {
-		m := matches[i]
+	for _, m := range slices.Backward(matches) {
 		if commented(cm, m[0]) || (start >= 0 && m[0] >= start && m[1] <= end) {
 			continue
 		}
-		blob := -1
-		for _, g := range []int{4, 6, 8} {
-			if m[g] >= 0 {
-				blob = g
-				break
-			}
+		blob := 4
+		if m[blob] < 0 {
+			blob = 6
 		}
-		if blob < 0 {
+		if m[blob] < 0 {
+			blob = 8
+		}
+		if m[blob] < 0 {
 			continue
 		}
 		typ := "extensions/"
