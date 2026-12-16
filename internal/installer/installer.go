@@ -266,12 +266,7 @@ func (pl *Plan) applyInstall(ctx context.Context, reporter *ui.Reporter) (Summar
 	seen := map[string]bool{}
 
 	for _, s := range pl.add {
-		it := &workItem{spec: s, direct: true}
-		if s.Kind == spec.Registry {
-			it.lockSpec = registrySpec(s)
-		} else {
-			it.lockSpec = stripAlias(s)
-		}
+		it := &workItem{spec: s, lockSpec: lockSpecFor(s), direct: true}
 		key := guessKey(s)
 		it.key = key
 		if seen[key] {
@@ -322,7 +317,9 @@ func (pl *Plan) applyInstall(ctx context.Context, reporter *ui.Reporter) (Summar
 				if it.warn != "" {
 					reporter.Warn("%s", it.warn)
 				}
-				pl.keepItem(it, seen, &queue, &done)
+				if err := pl.keepItem(it, seen, &queue, &done); err != nil {
+					return Summary{}, err
+				}
 				continue
 			}
 			if it.fallback {
@@ -360,7 +357,9 @@ func (pl *Plan) applyInstall(ctx context.Context, reporter *ui.Reporter) (Summar
 							rel = project.LTSRel(pl.p.MWVersion)
 						}
 						keptSpecs = append(keptSpecs, name+"@"+rel)
-						pl.keepItem(it, seen, &queue, &done)
+						if err := pl.keepItem(it, seen, &queue, &done); err != nil {
+							return Summary{}, err
+						}
 						continue
 					default:
 						pl.cleanupTemps(round)
@@ -396,14 +395,9 @@ func (pl *Plan) applyInstall(ctx context.Context, reporter *ui.Reporter) (Summar
 					seen[key] = true
 					return checkDepVersion(reporter, name, constraint, lp.Version)
 				}
-				depSpec := spec.Spec{Kind: spec.Registry, Name: name}
-				if typ == "skins" {
-					depSpec.Skin = true
-				}
-				nit := &workItem{
-					spec: depSpec, lockSpec: "dep", direct: false,
-					requirers: []string{it.res.Name}, key: key,
-					fromLock: locked && !pl.opts.Update, depConstraint: constraint,
+				nit, err := pl.depItem(key, it.res.Name, locked && !pl.opts.Update, constraint)
+				if err != nil {
+					return err
 				}
 				seen[key] = true
 				queue = append(queue, nit)
@@ -426,15 +420,9 @@ func (pl *Plan) applyInstall(ctx context.Context, reporter *ui.Reporter) (Summar
 					if seen[dk] {
 						continue
 					}
-					name := keyName(dk)
-					typ, _, _ := strings.Cut(dk, "/")
-					nit := &workItem{
-						spec:     spec.Spec{Kind: spec.Registry, Name: name},
-						lockSpec: "dep", direct: false,
-						requirers: []string{it.res.Name}, key: dk, fromLock: true,
-					}
-					if typ == "skins" {
-						nit.spec.Skin = true
+					nit, err := pl.depItem(dk, it.res.Name, true, "")
+					if err != nil {
+						return Summary{}, err
 					}
 					seen[dk] = true
 					queue = append(queue, nit)
@@ -644,7 +632,7 @@ func (pl *Plan) applyInstall(ctx context.Context, reporter *ui.Reporter) (Summar
 	return sum, nil
 }
 
-func (pl *Plan) keepItem(it *workItem, seen map[string]bool, queue, done *[]*workItem) {
+func (pl *Plan) keepItem(it *workItem, seen map[string]bool, queue, done *[]*workItem) error {
 	if it.tmpDir != "" {
 		os.RemoveAll(it.tmpDir)
 		it.tmpDir = ""
@@ -664,19 +652,40 @@ func (pl *Plan) keepItem(it *workItem, seen map[string]bool, queue, done *[]*wor
 				seen[dk] = true
 				continue
 			}
-			dtyp, dname, _ := strings.Cut(dk, "/")
+			nit, err := pl.depItem(dk, name, !pl.opts.Update, "")
+			if err != nil {
+				return err
+			}
 			seen[dk] = true
-			*queue = append(*queue, &workItem{
-				spec:      spec.Spec{Kind: spec.Registry, Name: dname, Skin: dtyp == "skins"},
-				lockSpec:  "dep",
-				key:       dk,
-				fromLock:  !pl.opts.Update,
-				requirers: []string{name},
-			})
+			*queue = append(*queue, nit)
 		}
 	}
 	*done = append(*done, it)
 	pl.Ops = append(pl.Ops, Op{Key: it.key, Kind: OpKeep, To: it.res.Ref})
+	return nil
+}
+
+func (pl *Plan) depItem(key, requirer string, fromLock bool, constraint string) (*workItem, error) {
+	typ, name, _ := strings.Cut(key, "/")
+	it := &workItem{
+		spec:     spec.Spec{Kind: spec.Registry, Name: name, Skin: typ == "skins"},
+		lockSpec: "dep", requirers: []string{requirer}, key: key,
+		fromLock: fromLock, depConstraint: constraint,
+	}
+	val, ok := pl.p.Manifest.Extensions[name]
+	if typ == "skins" {
+		val, ok = pl.p.Manifest.Skins[name]
+	}
+	if !ok {
+		return it, nil
+	}
+	sp, err := spec.Parse(val)
+	if err != nil {
+		return nil, err
+	}
+	sp.Name, sp.Skin = name, typ == "skins"
+	it.spec, it.direct, it.lockSpec = sp, true, lockSpecFor(sp)
+	return it, nil
 }
 
 func keepOwner(dest string, uid, gid int, had bool) error {
@@ -1711,6 +1720,13 @@ func registrySpec(s spec.Spec) string {
 	return s.String()
 }
 
+func lockSpecFor(sp spec.Spec) string {
+	if sp.Kind == spec.Registry {
+		return registrySpec(sp)
+	}
+	return stripAlias(sp)
+}
+
 func exactValue(it *workItem) string {
 	if it.res.Spec.Kind == spec.Registry || it.spec.Kind == spec.Registry {
 		ref := it.res.Ref
@@ -1747,7 +1763,11 @@ func formatAddLine(it *workItem) string {
 }
 
 func formatUpdateLine(it *workItem) string {
-	return fmt.Sprintf(" ↑ %s %s -> %s", it.res.Name, cmp.Or(shortSHA(it.fromSHA), it.res.Ref), shortSHA(it.res.SHA))
+	line := fmt.Sprintf(" ↑ %s %s -> %s", it.res.Name, cmp.Or(shortSHA(it.fromSHA), it.res.Ref), shortSHA(it.res.SHA))
+	if len(it.requirers) > 0 {
+		line += "   <- required by " + strings.Join(it.requirers, ", ")
+	}
+	return line
 }
 
 func shortSHA(s string) string {
