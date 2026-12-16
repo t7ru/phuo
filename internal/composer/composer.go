@@ -188,23 +188,39 @@ func runPlan(ctx context.Context, root, bin string, p Plan, out io.Writer, needU
 	return needUpdate || len(p.InstallIn) > 0, nil
 }
 
-func Align(ctx context.Context, bin, root string, dirs []string, out io.Writer) ([]string, error) {
-	if bin == "" {
-		bin = "composer"
+type AlignJob struct {
+	Dir  string
+	Pins []string
+}
+
+func PlanAlign(root string, dirs []string) ([]AlignJob, error) {
+	if len(dirs) == 0 {
+		return nil, nil
 	}
-	type job struct {
-		dir  string
-		pins []string
+	core, err := coreVersions(root)
+	if err != nil {
+		return nil, err
 	}
-	var jobs []job
+	var jobs []AlignJob
 	for _, dir := range dirs {
-		pins, err := PinArgs(root, dir)
+		pins, err := pinArgs(core, dir)
 		if err != nil {
 			return nil, err
 		}
 		if len(pins) > 0 {
-			jobs = append(jobs, job{dir, pins})
+			jobs = append(jobs, AlignJob{dir, pins})
 		}
+	}
+	return jobs, nil
+}
+
+func Align(ctx context.Context, bin, root string, dirs []string, out io.Writer) ([]string, error) {
+	if bin == "" {
+		bin = "composer"
+	}
+	jobs, err := PlanAlign(root, dirs)
+	if err != nil {
+		return nil, err
 	}
 	if len(jobs) == 0 {
 		return nil, nil
@@ -212,16 +228,16 @@ func Align(ctx context.Context, bin, root string, dirs []string, out io.Writer) 
 	if _, err := exec.LookPath(bin); err != nil {
 		cmds := make([]string, len(jobs))
 		for i, j := range jobs {
-			cmds[i] = "cd \"" + j.dir + "\" && \"" + bin + "\" " + strings.Join(updateArgs(j.pins), " ")
+			cmds[i] = "cd \"" + j.Dir + "\" && \"" + bin + "\" " + strings.Join(updateArgs(j.Pins), " ")
 		}
 		return nil, fmt.Errorf("%s not found; run: %s", bin, strings.Join(cmds, "; "))
 	}
 	var errs []error
 	var done []string
 	for _, j := range jobs {
-		rel, rerr := filepath.Rel(root, j.dir)
+		rel, rerr := filepath.Rel(root, j.Dir)
 		if rerr != nil {
-			rel = j.dir
+			rel = j.Dir
 		}
 		rel = filepath.ToSlash(rel)
 		var buf bytes.Buffer
@@ -229,7 +245,7 @@ func Align(ctx context.Context, bin, root string, dirs []string, out io.Writer) 
 		if out != nil {
 			w = io.MultiWriter(out, &buf)
 		}
-		err := runComposer(ctx, bin, j.dir, updateArgs(j.pins), w)
+		err := runComposer(ctx, bin, j.Dir, updateArgs(j.Pins), w)
 		if err != nil {
 			msg := strings.TrimSpace(buf.String())
 			if msg == "" {
@@ -237,10 +253,10 @@ func Align(ctx context.Context, bin, root string, dirs []string, out io.Writer) 
 			}
 			// named revert rejects packages added by this run
 			errs = append(errs, fmt.Errorf("%s: composer cannot match core (%s); %s left unaligned, please undo this run with: phuo revert\n%s",
-				rel, strings.Join(j.pins, "; "), rel, msg))
+				rel, strings.Join(j.Pins, "; "), rel, msg))
 			continue
 		}
-		done = append(done, rel+" ("+strings.Join(j.pins, "; ")+")")
+		done = append(done, rel+" ("+strings.Join(j.Pins, "; ")+")")
 	}
 	return done, errors.Join(errs...)
 }

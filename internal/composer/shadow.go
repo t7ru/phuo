@@ -58,11 +58,7 @@ func CorePins(root string) ([]string, error) {
 	return pins, nil
 }
 
-func PinArgs(root, dir string) ([]string, error) {
-	core, err := coreVersions(root)
-	if err != nil {
-		return nil, err
-	}
+func pinArgs(core map[string]string, dir string) ([]string, error) {
 	have, err := readInstalled(filepath.Join(dir, "vendor", "composer", "installed.json"))
 	if err != nil {
 		return nil, err
@@ -76,6 +72,14 @@ func PinArgs(root, dir string) ([]string, error) {
 		pins = append(pins, name+":"+ver)
 	}
 	return pins, nil
+}
+
+func PinArgs(root, dir string) ([]string, error) {
+	core, err := coreVersions(root)
+	if err != nil {
+		return nil, err
+	}
+	return pinArgs(core, dir)
 }
 
 func DetectShadows(root string, dirs map[string]string) ([]Shadow, error) {

@@ -54,19 +54,16 @@ func (pl *Plan) alignShadows(ctx context.Context, reporter *ui.Reporter) error {
 }
 
 func (pl *Plan) reportAlign(reporter *ui.Reporter) error {
-	for _, dir := range pl.vendoredDirs() {
-		pins, err := composer.PinArgs(pl.p.Root, dir)
-		if err != nil {
-			return err
-		}
-		if len(pins) == 0 {
-			continue
-		}
-		rel, rerr := filepath.Rel(pl.p.Root, dir)
+	jobs, err := composer.PlanAlign(pl.p.Root, pl.vendoredDirs())
+	if err != nil {
+		return err
+	}
+	for _, j := range jobs {
+		rel, rerr := filepath.Rel(pl.p.Root, j.Dir)
 		if rerr != nil {
-			rel = dir
+			rel = j.Dir
 		}
-		reporter.Info("would align %s (%s)", filepath.ToSlash(rel), strings.Join(pins, "; "))
+		reporter.Info("would align %s (%s)", filepath.ToSlash(rel), strings.Join(j.Pins, "; "))
 	}
 	return nil
 }
