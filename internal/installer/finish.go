@@ -140,11 +140,6 @@ func (pl *Plan) runComposer(ctx context.Context, reporter *ui.Reporter, cplan co
 		return nil
 	}
 	bin, _ := pl.p.Manifest.Composer.Value("composer")
-	idle := len(cplan.Include) == 0 && len(cplan.Exclude) == 0 && len(cplan.InstallIn) == 0
-	if idle {
-		reporter.Step("composer: nothing to do")
-		return nil
-	}
 	var buf bytes.Buffer
 	updated, err := composer.Apply(ctx, pl.p.Root, bin, cplan, &buf)
 	if err != nil {
