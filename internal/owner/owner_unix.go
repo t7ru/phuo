@@ -90,3 +90,48 @@ func Keep(f *os.File, path string) error {
 	st := fi.Sys().(*syscall.Stat_t)
 	return f.Chown(int(st.Uid), int(st.Gid))
 }
+
+func Strays(dir string) (spec string, counts map[string]int, err error) {
+	fi, err := os.Stat(filepath.Join(dir, "composer.json"))
+	if err != nil {
+		return "", nil, err
+	}
+	want := fi.Sys().(*syscall.Stat_t).Uid
+	if want == 0 {
+		return "", nil, nil
+	}
+	uid := strconv.FormatUint(uint64(want), 10)
+	u, err := user.LookupId(uid)
+	if _, ok := errors.AsType[user.UnknownUserIdError](err); ok {
+		// chown rejects "uid:" without a passwd entry to take the group from
+		spec = uid
+	} else if err != nil {
+		return "", nil, err
+	} else {
+		spec = u.Username + ":"
+	}
+	counts = map[string]int{}
+	for _, name := range []string{"composer.lock", "vendor"} {
+		root := filepath.Join(dir, name)
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				if path == root && errors.Is(err, fs.ErrNotExist) {
+					return nil
+				}
+				return err
+			}
+			fi, err := d.Info()
+			if err != nil {
+				return err
+			}
+			if fi.Sys().(*syscall.Stat_t).Uid != want {
+				counts[name]++
+			}
+			return nil
+		})
+		if err != nil {
+			return "", nil, err
+		}
+	}
+	return spec, counts, nil
+}

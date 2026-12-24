@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"github.com/t7ru/phuo/internal/localsettings"
 	"github.com/t7ru/phuo/internal/manifest"
 	"github.com/t7ru/phuo/internal/mw"
+	"github.com/t7ru/phuo/internal/owner"
 	"github.com/t7ru/phuo/internal/patch"
 	"github.com/t7ru/phuo/internal/project"
 )
@@ -186,6 +188,9 @@ func (c *DoctorCmd) Run(ctx context.Context, cli *CLI) error {
 		return err
 	}
 	doctorShadows(p, rep.Warn)
+	if !p.Manifest.Composer.Disabled() {
+		doctorOwners(p, rep.Warn)
+	}
 
 	for _, pair := range [][2]string{{p.Paths.Extensions, "extensions/"}, {p.Paths.Skins, "skins/"}} {
 		dir := filepath.Join(p.Root, pair[0])
@@ -316,6 +321,37 @@ func doctorShadows(p *project.Project, warn func(string, ...any)) {
 	}
 	for _, s := range shadows {
 		warn("%s (%s)", s, s.Note())
+	}
+}
+
+func doctorOwners(p *project.Project, warn func(string, ...any)) {
+	dirs := []string{p.Root}
+	for _, key := range slices.Sorted(maps.Keys(p.Lock.Packages)) {
+		if p.Lock.Packages[key].Composer == string(composer.ModeVendored) {
+			dirs = append(dirs, packageDir(p, key))
+		}
+	}
+	for _, dir := range dirs {
+		spec, counts, err := owner.Strays(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			warn("composer: %v", err)
+			continue
+		}
+		for _, name := range slices.Sorted(maps.Keys(counts)) {
+			path := filepath.Join(dir, name)
+			if rel, err := filepath.Rel(p.Root, path); err == nil {
+				path = rel
+			}
+			files := "files"
+			if counts[name] == 1 {
+				files = "file"
+			}
+			warn("%s: %d %s not owned by %s, so composer may fail under sudo! if unintended: sudo chown -R %s %s",
+				path, counts[name], files, strings.TrimSuffix(spec, ":"), spec, path)
+		}
 	}
 }
 
