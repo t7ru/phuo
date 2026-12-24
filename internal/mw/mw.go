@@ -15,6 +15,8 @@ import (
 
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
+
+	"github.com/t7ru/phuo/internal/owner"
 )
 
 type Loaded struct {
@@ -190,6 +192,9 @@ func (p PHP) Exec(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer
 	cmd.Stdin = stdin
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
+	if err := owner.Drop(cmd, p.Root); err != nil {
+		return err
+	}
 	return cmd.Run()
 }
 

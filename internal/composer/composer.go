@@ -16,6 +16,7 @@ import (
 	json "encoding/json/v2"
 
 	"github.com/t7ru/phuo/internal/manifest"
+	"github.com/t7ru/phuo/internal/owner"
 )
 
 type Mode string
@@ -389,7 +390,7 @@ func writeJSON(path string, v any) error {
 		return err
 	}
 	err = json.MarshalWrite(f, v, json.Deterministic(true), jsontext.Multiline(true), jsontext.WithIndent("\t"))
-	if err = errors.Join(err, f.Close()); err != nil {
+	if err = errors.Join(err, owner.Keep(f, path), f.Chmod(0o644), f.Close()); err != nil {
 		os.Remove(f.Name())
 		return err
 	}
@@ -412,6 +413,9 @@ func runComposer(ctx context.Context, bin, dir string, args []string, out io.Wri
 		}
 	}
 	cmd.Env = append(env, "COMPOSER=composer.json")
+	if err := owner.Drop(cmd, dir); err != nil {
+		return err
+	}
 	if os.Geteuid() == 0 && !allowSuperuser {
 		cmd.Env = append(cmd.Env, "COMPOSER_ALLOW_SUPERUSER=1")
 	}

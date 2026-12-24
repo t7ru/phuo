@@ -14,6 +14,7 @@ import (
 	"github.com/t7ru/phuo/internal/fetch"
 	"github.com/t7ru/phuo/internal/localsettings"
 	"github.com/t7ru/phuo/internal/manifest"
+	"github.com/t7ru/phuo/internal/owner"
 	"github.com/t7ru/phuo/internal/project"
 	"github.com/t7ru/phuo/internal/registry"
 	"github.com/t7ru/phuo/internal/source"
@@ -233,7 +234,15 @@ func (pl *Plan) applyInstall(ctx context.Context, reporter *ui.Reporter) (Summar
 		}
 	}
 	if os.Geteuid() == 0 && !pl.opts.DryRun && !pl.opts.LockfileOnly {
-		reporter.Warn("running as root! phuo will keep existing packages' owners while new ones inherit the parent's")
+		name, err := owner.Name(pl.p.Root)
+		if err != nil {
+			return Summary{}, err
+		}
+		if name == "" {
+			reporter.Warn("running as root! composer and php will too, since root owns this wiki")
+		} else {
+			reporter.Info("running composer and php as %s", name)
+		}
 	}
 
 	reg := pl.opts.Registry

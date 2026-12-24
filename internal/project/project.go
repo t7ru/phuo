@@ -18,6 +18,7 @@ import (
 	json "encoding/json/v2"
 
 	"github.com/t7ru/phuo/internal/mw"
+	"github.com/t7ru/phuo/internal/owner"
 )
 
 var (
@@ -398,7 +399,7 @@ func writeJSON(path string, data []byte) error {
 		os.Remove(f.Name())
 		return err
 	}
-	if err := errors.Join(f.Chmod(0o644), f.Close()); err != nil {
+	if err := errors.Join(owner.Keep(f, path), f.Chmod(0o644), f.Close()); err != nil {
 		os.Remove(f.Name())
 		return err
 	}
