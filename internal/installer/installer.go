@@ -239,9 +239,9 @@ func (pl *Plan) applyInstall(ctx context.Context, reporter *ui.Reporter) (Summar
 			return Summary{}, err
 		}
 		if name == "" {
-			reporter.Warn("running as root! composer and php will too, since root owns this wiki")
+			reporter.Warn("phuo is running as root! composer and php will too as root owns this wiki!")
 		} else {
-			reporter.Info("running composer and php as %s", name)
+			reporter.Info("phuo is running composer and php as %s", name)
 		}
 	}
 
