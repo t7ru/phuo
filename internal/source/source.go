@@ -235,7 +235,7 @@ func (r *resolver) resolveRegistry(ctx context.Context, s spec.Spec, opts Resolv
 	// a full pin is already the commit id
 	// the date lookup would be a request per package on every update
 	if sha != "" && !IsFullSHA(s.SHA) && strings.Contains(br.Source, "gerrit.wikimedia.org") {
-		full, date, err := r.gitilesCommit(ctx, br.Source, sha)
+		full, date, err := r.gitilesCommit(ctx, br.Source, ref, sha)
 		if err != nil {
 			return Resolved{}, err
 		}
@@ -364,7 +364,7 @@ func ArchiveSHA(url string) string {
 }
 
 // commits are immutable, so the sha7 -> (full sha, date) lookup is cached forever
-func (r *resolver) gitilesCommit(ctx context.Context, source, sha7 string) (string, time.Time, error) {
+func (r *resolver) gitilesCommit(ctx context.Context, source, ref, sha7 string) (string, time.Time, error) {
 	var cf string
 	if r.cacheDir != "" {
 		sum := sha256.Sum256([]byte(source + "@" + sha7))
@@ -376,7 +376,7 @@ func (r *resolver) gitilesCommit(ctx context.Context, source, sha7 string) (stri
 			}
 		}
 	}
-	full, t, err := r.gitilesCommitFetch(ctx, source, sha7)
+	full, t, err := r.gitilesCommitFetch(ctx, source, ref, sha7)
 	if err != nil || cf == "" {
 		return full, t, err
 	}
@@ -386,15 +386,28 @@ func (r *resolver) gitilesCommit(ctx context.Context, source, sha7 string) (stri
 	return full, t, os.WriteFile(cf, []byte(full+" "+t.Format(time.RFC3339)), 0o644)
 }
 
-func (r *resolver) gitilesCommitFetch(ctx context.Context, source, sha7 string) (string, time.Time, error) {
-	u := gitiles(source) + "/+log/" + sha7 + "?format=JSON&n=1"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+func (r *resolver) gitilesCommitFetch(ctx context.Context, source, ref, sha7 string) (string, time.Time, error) {
+	base := gitiles(source) + "/+log/"
+	get := func(path string) (string, *http.Response, error) {
+		u := base + path
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return u, nil, err
+		}
+		res, err := r.http.Do(req)
+		return u, res, err
+	}
+	u, res, err := get(sha7 + "?format=JSON&n=1")
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	res, err := r.http.Do(req)
-	if err != nil {
-		return "", time.Time{}, err
+	if res.StatusCode == http.StatusNotFound {
+		// gitiles also 404s when sha7 is ambiguous
+		// even if the other object is only a tree/blob
+		res.Body.Close()
+		if u, res, err = get("refs/heads/" + ref + "?format=JSON&n=100"); err != nil {
+			return "", time.Time{}, err
+		}
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
@@ -404,10 +417,11 @@ func (r *resolver) gitilesCommitFetch(ctx context.Context, source, sha7 string) 
 	if err := decodeGitiles(res.Body, &log); err != nil {
 		return "", time.Time{}, err
 	}
-	if len(log.Log) == 0 {
-		return "", time.Time{}, fmt.Errorf("%s: empty gitiles log", u)
+	i := slices.IndexFunc(log.Log, func(e gitilesEntry) bool { return strings.HasPrefix(e.Commit, sha7) })
+	if i < 0 {
+		return "", time.Time{}, fmt.Errorf("%s: commit %s not found or ambiguous", u, sha7)
 	}
-	e := log.Log[0]
+	e := log.Log[i]
 	t, err := time.Parse("Mon Jan 02 15:04:05 2006 -0700", e.Author.Time)
 	if err != nil {
 		return "", time.Time{}, err
@@ -573,8 +587,9 @@ func (r *resolver) resolveHostRef(ctx context.Context, repo, ref string) (string
 	return "", "", fmt.Errorf("%s: ref %q not found", repo, ref)
 }
 
-// say whether a token was even attached, so a 401 doesn't send the user
-// hunting for keys when it's actually PAT scope
+// say whether a token was even attached
+// so a 401 doesn't send the user hunting
+// for keys when it's actually PAT scope
 func authHint(repo string, err error) error {
 	if !errors.Is(err, gitproto.ErrAuth) {
 		return err
@@ -663,7 +678,7 @@ func Behind(commits []Commit) (string, bool) {
 	}
 }
 
-// Log over HTTP (gitiles, GitHub compare) rather than a bare clone
+// log over HTTP (gitiles, GitHub compare) rather than a bare clone
 // only cheap kinds belong in `outdated`
 func CheapLog(res Resolved) bool {
 	return strings.Contains(res.Source, "gerrit.wikimedia.org") ||
